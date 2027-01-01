@@ -580,7 +580,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             ))}
           </div>
           <p className="mt-3 text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Xiangqi Studio v2.0.0-alpha.2 · Tauri v2 + React + Rust u128 Core & Async LAN
+            Xiangqi Studio v2.0.0-alpha.3 · Tauri v2 + React + Rust u128 Core & Async LAN
           </p>
         </section>
       </div>
