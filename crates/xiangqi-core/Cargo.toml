@@ -1,0 +1,9 @@
+[package]
+name = "xiangqi-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xiangqi-protocol = { path = "../xiangqi-protocol" }
+rand.workspace = true
+thiserror.workspace = true

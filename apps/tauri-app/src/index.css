@@ -1,0 +1,194 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #f4f1ea;
+  --bg-surface: #fbf9f5;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #ebe5d9;
+  --border-hairline: rgba(66, 48, 30, 0.11);
+  --border-strong: rgba(66, 48, 30, 0.22);
+
+  --text-primary: #1f1a15;
+  --text-secondary: #685f55;
+  --text-muted: #93887b;
+
+  --accent-red: #b82924;
+  --accent-red-soft: rgba(184, 41, 36, 0.11);
+  --accent-gold: #9a6c27;
+  --accent-gold-soft: rgba(154, 108, 39, 0.12);
+  --accent-black: #2b2723;
+
+  --board-frame-top: #5e3820;
+  --board-frame-bot: #3d2212;
+  --board-wood-top: #eed09c;
+  --board-wood-mid: #e4bc7d;
+  --board-wood-bot: #d7a863;
+  --board-ink: #4a2e19;
+  --piece-fill-top: #fff9ec;
+  --piece-fill-bot: #eed8b1;
+  --piece-rim: #b8915c;
+  --piece-red: #b61f1a;
+  --piece-black: #1e1d1b;
+
+  --shadow-board: 0 22px 48px -18px rgba(45, 25, 10, 0.34), 0 6px 16px -6px rgba(45, 25, 10, 0.18);
+  --shadow-card: 0 1px 2px rgba(45, 30, 15, 0.05), 0 6px 20px -12px rgba(45, 30, 15, 0.08);
+}
+
+:root[data-theme="dark"] {
+  --bg-app: #141311;
+  --bg-surface: #1b1916;
+  --bg-elevated: #24211d;
+  --bg-subtle: #2b2722;
+  --border-hairline: rgba(245, 234, 214, 0.09);
+  --border-strong: rgba(245, 234, 214, 0.18);
+
+  --text-primary: #efe9de;
+  --text-secondary: #b0a697;
+  --text-muted: #93897c;
+
+  --accent-red: #df5244;
+  --accent-red-soft: rgba(223, 82, 68, 0.16);
+  --accent-gold: #d4a657;
+  --accent-gold-soft: rgba(212, 166, 87, 0.15);
+  --accent-black: #d9d2c5;
+
+  --board-frame-top: #3e281a;
+  --board-frame-bot: #24160d;
+  --board-wood-top: #cfa469;
+  --board-wood-mid: #c39457;
+  --board-wood-bot: #b08044;
+  --board-ink: #341e0f;
+  --piece-fill-top: #f7ecd6;
+  --piece-fill-bot: #dec293;
+  --piece-rim: #987344;
+  --piece-red: #aa1b16;
+  --piece-black: #171614;
+
+  --shadow-board: 0 28px 60px -16px rgba(0, 0, 0, 0.65), 0 8px 20px -6px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 26px -14px rgba(0, 0, 0, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+  user-select: none;
+}
+
+.font-serif-xiangqi {
+  font-family:
+    "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC",
+    "Kaiti SC", "STKaiti", "SimSun", Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Smooth glide when a piece moves across squares */
+.piece-node {
+  transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.piece-node.dragging {
+  transition: none;
+}
+
+@keyframes check-pulse {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(1.16);
+  }
+}
+
+.animate-check-ring {
+  animation: check-pulse 1.25s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@keyframes banner-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.84);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.03);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -56%) scale(0.97);
+  }
+}
+
+.animate-check-banner {
+  animation: banner-pop 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes thinking-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-thinking-sweep {
+  animation: thinking-bar 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Subtle custom scrollbars for move history */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

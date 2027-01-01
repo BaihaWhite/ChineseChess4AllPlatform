@@ -1,0 +1,7 @@
+[package]
+name = "xiangqi-datagen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xiangqi-core = { path = "../xiangqi-core" }

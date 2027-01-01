@@ -1,149 +1,85 @@
-# 中国象棋全平台版 / Chinese Chess 4 All Platforms
+# ChineseChess4AllPlatform — Xiangqi Studio & Xiangqi SI
 
-跨平台中国象棋应用，基于 Kotlin Multiplatform + Compose Multiplatform 构建，Rust 引擎驱动 AI 对弈。
+> **分支**：`tauri-react-transformer`（v1 Compose Multiplatform 旧版已归档在 `rust` 分支与 `v1.1-compose-nnue` 标签）
 
-## 特性
+跨平台现代中国象棋应用与超级智能研究平台：**Tauri v2 + React + TypeScript + Tailwind CSS** 全平台轻量化原生前端，底层由 **Rust Cargo Workspace** 统一驱动棋规内核、端侧 NNUE 离线引擎与面向 4×RTX 3080 的 **Xiangqi SI** 超级智能训练/推理后端。
 
-- 🎮 **人机对弈** — 四级难度（初级/中级/高级/大师）
-- 🤖 **Rust AI 引擎** — Negamax + PVS + LMR + Null Move Pruning
-- 🧠 **NNUE 神经网络** — HalfKP 架构，量化推理，自动回退 HCE
-- 📱 **Android 原生支持** — JNI 集成 Rust 引擎，4 架构支持
-- 🖥️ **Desktop 跨平台** — Windows/Linux/macOS，单文件 uber-jar 分发
-- 📖 **开局库** — 110 万+ 开局走法，加权随机选择
-- 🔄 **循环检测** — 长将/长捉禁止着法检测，允许连将杀法
-- 📤 **日志导出** — Android 系统分享 / Desktop 保存文件
-- 🎨 **Material 3 主题** — 动态配色
+---
 
-## 快速开始
+## 目录架构
 
-### Desktop（Windows/Linux）
+```text
+ChineseChess4AllPlatform/
+├── Cargo.toml                   # Cargo Workspace（default-members 隔离 GPU/TensorRT 依赖）
+├── assets/
+│   └── opening_book.txt         # 全平台共享开局库（与 xiangqi-core 哈希完全兼容）
+├── crates/
+│   ├── xiangqi-protocol/        # 统一跨端协议契约（BoardSnapshot / SearchInfo / WDL / PV / WS）
+│   ├── xiangqi-core/            # u128 位棋盘、行列查表着法生成、中文纵线记谱、长将长捉裁判、开局库
+│   ├── xiangqi-nnue/            # 端侧纯 CPU Alpha-Beta + HalfKP NNUE 引擎（零重依赖，桌面/手机离线秒下）
+│   ├── xiangqi-si/              # GPU 超级智能引擎（MCTS + ort/TensorRT，独立构建，绝不污染移动端）
+│   └── xiangqi-datagen/         # Perft 性能压测与 Pikafish MultiPV 数据蒸馏工具
+├── apps/
+│   └── tauri-app/               # Tauri v2 + React 19 + TS + Tailwind v4 全平台前端
+│       ├── src-tauri/           # Rust 宿主（仅依赖 core/protocol/nnue，远程 WS 直连 xiangqi-si）
+│       └── src/                 # 宣纸浅色 / 墨韵深色双主题、高质感 SVG 棋盘、WDL 评估条、中文复盘
+├── training/
+│   ├── configs/                 # ResNet+GP (20M) / 90-Token 2D Transformer (25M) 热插拔配置
+│   ├── models/xiangqi_net.py    # 统一 (B, C, 10, 9) -> (Policy 90x90, WDL 3, Aux) 契约
+│   └── legacy_nnue/             # v1 HalfKP NNUE 训练脚本归档
+└── docs/
+    └── architecture-si.md       # 完整后端架构与工程规范报告
+```
 
-需要 Java 17+，下载 `chinese-chess.jar` 后运行：
+---
+
+## 快速开发与构建
+
+### 1. Rust 内核测试 & Perft 压测
 
 ```bash
-java -jar chinese-chess.jar
+# 运行全部便携 crate 单元测试（Perft、FEN、中文纵线记谱、长将裁判、NNUE 流式搜索）
+cargo test
+
+# Perft 速度基准测试（Release 模式）
+cargo run --release -p xiangqi-datagen -- 4
+
+# 单独校验 GPU 超级智能 crate（不影响默认/移动端构建）
+cargo check -p xiangqi-si
 ```
 
-### Android
-
-下载 `chinese-chess.apk` 安装。
-
-## 架构
-
-```
-┌─────────────────────────────────────────────┐
-│           Compose Multiplatform UI          │
-│              (App.kt / ChessBoard.kt)       │
-├─────────────────────────────────────────────┤
-│            Kotlin Engine Layer              │
-│  ChessEngine / AIController / OpeningBook   │
-├──────────────────┬──────────────────────────┤
-│   Android: JNI   │   Desktop: JNI           │
-│   NativeEngine   │   NativeEngine           │
-├──────────────────┴──────────────────────────┤
-│              Rust Engine                    │
-│  board / search / evaluate / nnue / tt      │
-└─────────────────────────────────────────────┘
-```
-
-### Rust 引擎模块
-
-| 模块 | 功能 |
-|------|------|
-| `types` | 棋子类型、走法编码 |
-| `board` | 棋盘表示、走法生成、合法性验证、FEN 输出 |
-| `zobrist` | Zobrist 哈希 |
-| `tt` | 置换表（Structure of Arrays，64MB） |
-| `evaluate` | HCE 评估函数（PST + 物质价值） |
-| `nnue` | NNUE 网络（HalfKP，22680→256→32→1） |
-| `search` | 搜索引擎（Lazy SMP 多线程） |
-| `ffi` | JNI 接口导出 |
-
-## 构建指南
-
-### 前置条件
-
-- JDK 17+
-- Android SDK (NDK 27+)
-- Rust toolchain (`rustup`)
-- Android Rust targets:
-  ```bash
-  rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
-  rustup target add x86_64-pc-windows-gnu  # Windows 交叉编译
-  ```
-
-### 编译 Rust 引擎
+### 2. 前端开发与预览（React + Vite）
 
 ```bash
-cd engine
+cd apps/tauri-app
+npm install
 
-# Desktop (host platform)
-cargo build --release --lib
+# 纯浏览器热重载开发预览（自带轻量 JS 回退内核，随时调 UI）
+npm run dev
 
-# Android (all architectures)
-./build_android.sh
-
-# Windows 交叉编译
-cargo build --release --target x86_64-pc-windows-gnu --lib
+# 生产类型检查与打包
+npm run build
 ```
 
-### 构建应用
+### 3. Tauri v2 原生桌面 / Android 打包
 
 ```bash
-# Android APK
-./gradlew assembleDebug
+cd apps/tauri-app
 
-# Desktop 运行
-./gradlew run
+# 桌面端原生运行（Linux 需先安装 libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev）
+npm run tauri dev
+npm run tauri build
 
-# 跨平台 uber-jar (Linux + Windows, 含 NNUE)
-./gradlew packageCrossPlatformJar
-cp composeApp/build/libs/chinese-chess-crossplatform.jar chinese-chess.jar
+# Android 原生构建（仅编译便携纯 Rust crate，自动隔离 xiangqi-si GPU 依赖）
+npm run tauri android init
+npm run tauri android dev
 ```
 
-### NNUE 训练
+---
 
-```bash
-cd engine/training
-python train_nnue.py       # 训练 NNUE
-python gen_data.py         # 生成训练数据
-```
+## 核心特性
 
-## 难度等级
-
-| 等级 | 搜索深度 | 时间限制 | 线程数 | 特点 |
-|------|---------|---------|--------|------|
-| 初级 | 3 | 3s | 1 | 评估噪声 + 随机走法 |
-| 中级 | 6 | 10s | 2 | 轻度噪声 |
-| 高级 | 9 | 30s | 4 | 无噪声 |
-| 大师 | 12 | 60s | 全核 | 最强搜索 |
-
-## 技术细节
-
-### 搜索算法
-
-- **Lazy SMP** 多线程：共享 TT 和 NNUE 权重
-- **Iterative Deepening** + **Aspiration Window**
-- **PVS** (Principal Variation Search) + **LMR** (Late Move Reductions)
-- **Null Move Pruning** + **Futility Pruning** + **Razoring** + **LMP**
-- **SEE** (Static Exchange Evaluation)
-- **Killer Moves** + **History Heuristic** + **Counter Moves`
-
-### NNUE
-
-HalfKP 架构，特征：`(king_square, piece_type_color, piece_square) × 2 perspectives`。网络结构：22680→256→32→1，量化推理。权重文件 `nnue_trained.bin`，加载失败时自动回退到 HCE。
-
-### 循环检测
-
-- 基于 Zobrist 哈希检测重复局面
-- 将军方：继续搜索找连将杀法
-- 被将军方：返回认输分数
-- 长将/长捉等禁止着法在 `ChessEngine.isLegalMove()` 中过滤
-
-### FEN 日志
-
-每次 AI 搜索输出 `[FEN] rnbakabnr/9/1c5c1/... w 0000000000000000`，可直接复制到调试工具还原局面。
-
-## License
-
-MIT
+- **双引擎无感切换**：本地端侧自带 `xiangqi-nnue`（纯 CPU 离线畅玩）；在前端“引擎设置”中填入 WebSocket 地址即可一键接入 4×RTX 3080 的 `xiangqi-si` 满血引擎。
+- **现代新中式双主题**：宣纸红木浅色 / 墨韵鎏金深色（跟随系统自动切换），桌面自适应双栏布局与移动端底部原生工具栏。
+- **高质感 SVG 棋盘**：双线外框、楚河汉界、14 处炮兵星花、立体木质棋子、点击与拖拽双模式走子、实时主变招（PV）箭头与将军脉冲动效。
+- **专业复盘体验**：实时红/和/黑 WDL 三态胜率条、中文纵线记谱（`炮二平五`）、键盘方向键步进复盘、FEN 一键导入导出、Web Audio 零依赖木质音效。

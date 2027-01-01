@@ -1,0 +1,22 @@
+[package]
+name = "xiangqi-tauri"
+version = "2.0.0-alpha.1"
+edition = "2021"
+
+[lib]
+name = "xiangqi_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# STRICT ISOLATION: Only depend on pure-Rust portable crates.
+# NEVER add `xiangqi-si` (CUDA/TensorRT/ort) here so Android & Desktop builds stay clean and tiny.
+xiangqi-core = { path = "../../../crates/xiangqi-core" }
+xiangqi-protocol = { path = "../../../crates/xiangqi-protocol" }
+xiangqi-nnue = { path = "../../../crates/xiangqi-nnue" }
+
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

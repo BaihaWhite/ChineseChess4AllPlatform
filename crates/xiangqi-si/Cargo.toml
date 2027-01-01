@@ -1,0 +1,18 @@
+[package]
+name = "xiangqi-si"
+version.workspace = true
+edition.workspace = true
+
+# NOTE: This crate is intentionally excluded from root `default-members` and NEVER depended
+# on by `apps/tauri-app` so desktop/Android cross-compilation remains 100% free of CUDA/TensorRT.
+
+[features]
+default = []
+# Enable on the 4xRTX 3080 training/inference workstation:
+#   cargo build -p xiangqi-si --release --features tensorrt
+cuda = []
+tensorrt = ["cuda"]
+
+[dependencies]
+xiangqi-core = { path = "../xiangqi-core" }
+xiangqi-protocol = { path = "../xiangqi-protocol" }

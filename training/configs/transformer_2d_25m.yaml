@@ -1,0 +1,32 @@
+# Xiangqi SI Phase-2 Verification Config: 90-Token 2D Relative-Bias Transformer (~25M params)
+# Uses the exact same (B, C, 10, 9) -> (policy_logits, wdl_logits, aux) contract as resnet_gp.
+
+model:
+  backbone: transformer_2d
+  in_channels: 144
+  d_model: 384
+  num_layers: 12
+  num_heads: 12
+  ffn_mult: 2.667
+  policy_dim: 96
+  value_dim: 128
+
+training:
+  precision: bf16
+  batch_size_per_gpu: 256
+  num_gpus: 4
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  warmup_steps: 6000
+  data_loader:
+    format: mmap_packed
+    pin_memory: true
+    num_workers: 6
+  loss_weights:
+    policy: 1.0
+    wdl: 1.2
+    aux_moves_left: 0.15
+    aux_material_diff: 0.10
+
+hardware:
+  gpu_power_limit_watts: 230

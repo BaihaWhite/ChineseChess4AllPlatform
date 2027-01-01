@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/xiangqi-protocol",
+    "crates/xiangqi-core",
+    "crates/xiangqi-nnue",
+    "crates/xiangqi-si",
+    "crates/xiangqi-datagen",
+]
+# Isolate GPU/TensorRT crate (`xiangqi-si`) from default workspace builds so
+# portable desktop/mobile/CI builds never pull heavy C++/CUDA dependencies.
+default-members = [
+    "crates/xiangqi-protocol",
+    "crates/xiangqi-core",
+    "crates/xiangqi-nnue",
+    "crates/xiangqi-datagen",
+]
+# Tauri app builds independently (desktop & Android NDK) and only depends on
+# portable crates (`xiangqi-core`, `xiangqi-protocol`, `xiangqi-nnue`).
+exclude = [
+    "apps/tauri-app/src-tauri",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+rand = "0.8"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,10 @@
+[package]
+name = "xiangqi-nnue"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xiangqi-core = { path = "../xiangqi-core" }
+xiangqi-protocol = { path = "../xiangqi-protocol" }
+lazy_static = "1.5"
+rand.workspace = true

@@ -1,38 +1,44 @@
-.gradle/
-build/
-*.apk
-*.aab
-*.class
-*.jar
-!gradle-wrapper.jar
-*.kotlin_module
-local.properties
-.idea/
-*.iml
-.DS_Store
-*.log
-.kotlin/
-android-sdk/
-chese-kmp/
-logcat_*.txt
-engine/target/
-ni-config/
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
 
-# Binary assets
+# Node / Frontend / Tauri
+node_modules/
+dist/
+apps/tauri-app/dist/
+apps/tauri-app/src-tauri/gen/android/app/build/
+apps/tauri-app/src-tauri/gen/apple/build/
+*.local
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+*.iml
+*.log
+
+# Binary assets & weights
 *.so
 *.dll
 *.dylib
 *.bin
+*.onnx
+*.engine
+*.trt
 *.keystore
+*.apk
+*.aab
 *.zip
-chinese-chess.jar
-chinese-chess.apk
 
-# Training artifacts
-engine/training/__pycache__/
-engine/training/*.pth
-engine/training/*.pt
-engine/training/*.json
-engine/training/data/
-engine/training/checkpoint_*
-engine/training/nnue_trained.pth
+# Python / PyTorch training artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+training/**/*.pth
+training/**/*.pt
+training/**/*.ckpt
+training/data/
+training/checkpoints/
+training/runs/

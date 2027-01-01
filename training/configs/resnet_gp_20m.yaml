@@ -1,0 +1,32 @@
+# Xiangqi SI Phase-2 Verification Config: KataGo-style ResNet + Global Pooling (~20M params)
+# Swap `model.backbone` to `transformer_2d` to run identical-compute A/B comparisons without
+# changing data pipelines, losses, or Rust ONNX Runtime inference signatures.
+
+model:
+  backbone: resnet_gp
+  in_channels: 144
+  channels: 256
+  num_blocks: 18
+  global_pool_every: 3
+  policy_dim: 96
+  value_dim: 128
+
+training:
+  precision: bf16
+  batch_size_per_gpu: 256
+  num_gpus: 4
+  lr: 1.5e-3
+  weight_decay: 1.0e-4
+  warmup_steps: 4000
+  data_loader:
+    format: mmap_packed
+    pin_memory: true
+    num_workers: 6
+  loss_weights:
+    policy: 1.0
+    wdl: 1.2
+    aux_moves_left: 0.15
+    aux_material_diff: 0.10
+
+hardware:
+  gpu_power_limit_watts: 230
