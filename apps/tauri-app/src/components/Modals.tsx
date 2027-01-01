@@ -325,8 +325,7 @@ export const FenPgnModal: React.FC<FenPgnModalProps> = ({
               <button
                 type="button"
                 onClick={() => void handleApply()}
-                className="rounded-xl px-4 py-1.5 text-xs font-semibold text-white"
-                style={{ background: 'var(--accent-red)' }}
+                className="tactile-btn-primary rounded-xl px-4 py-1.5 text-xs font-semibold"
               >
                 载入局面
               </button>
@@ -337,3 +336,88 @@ export const FenPgnModal: React.FC<FenPgnModalProps> = ({
     </div>
   );
 };
+
+interface NicknameModalProps {
+  open: boolean;
+  initialName: string;
+  onConfirm: (name: string) => void;
+  onClose: () => void;
+}
+
+export const NicknameModal: React.FC<NicknameModalProps> = ({
+  open,
+  initialName,
+  onConfirm,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState(initialName);
+
+  React.useEffect(() => {
+    if (open) setDraft(initialName);
+  }, [open, initialName]);
+
+  if (!open) return null;
+
+  const submit = () => {
+    const clean = draft.trim();
+    if (!clean) return;
+    onConfirm(clean);
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <div
+        className="surface-panel w-full max-w-sm rounded-2xl p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-base font-semibold">修改棋友昵称</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && submit()}
+          maxLength={20}
+          autoFocus
+          placeholder="输入你在局域网大厅显示的昵称"
+          className="w-full rounded-xl border px-3 py-2.5 text-sm outline-none"
+          style={{
+            background: 'var(--bg-app)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--text-primary)',
+          }}
+        />
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="tactile-btn-secondary rounded-xl px-4 py-1.5 text-xs font-medium"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={!draft.trim()}
+            className="tactile-btn-primary rounded-xl px-4 py-1.5 text-xs font-semibold disabled:opacity-40"
+          >
+            确定
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+

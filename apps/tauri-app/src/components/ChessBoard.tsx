@@ -539,29 +539,35 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 >
                   {isSelected && (
                     <circle
-                      r={PIECE_R + 5.5}
+                      r={PIECE_R + 6}
                       fill="none"
-                      stroke="#c88d25"
-                      strokeWidth={3}
+                      stroke="#d49b2a"
+                      strokeWidth={3.2}
                       opacity={0.95}
                     />
                   )}
+                  {/* 3D carved wood piece thickness base */}
+                  <circle
+                    cy={3.6}
+                    r={PIECE_R}
+                    fill="var(--piece-side-edge)"
+                  />
                   <circle
                     r={PIECE_R}
                     fill="url(#pieceSurface)"
                     stroke="var(--piece-rim)"
-                    strokeWidth={2.2}
+                    strokeWidth={2}
                   />
                   <circle
                     r={PIECE_R - 5.2}
                     fill="none"
                     stroke={strokeColor}
                     strokeWidth={1.65}
-                    opacity={0.78}
+                    opacity={0.8}
                   />
                   <text
                     className="font-serif-xiangqi"
-                    y={1.5}
+                    y={1.2}
                     fill={strokeColor}
                     fontSize={41}
                     fontWeight={700}
@@ -617,10 +623,15 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 pointerEvents="none"
               >
                 <circle
+                  cy={4}
+                  r={PIECE_R}
+                  fill="var(--piece-side-edge)"
+                />
+                <circle
                   r={PIECE_R}
                   fill="url(#pieceSurface)"
-                  stroke="#c88d25"
-                  strokeWidth={2.8}
+                  stroke="#d49b2a"
+                  strokeWidth={2.6}
                 />
                 <circle
                   r={PIECE_R - 5.2}
@@ -631,7 +642,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 />
                 <text
                   className="font-serif-xiangqi"
-                  y={1.5}
+                  y={1.2}
                   fill={strokeColor}
                   fontSize={41}
                   fontWeight={700}

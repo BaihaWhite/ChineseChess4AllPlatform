@@ -1,17 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpDown,
   BookOpen,
   Clock,
   FileCode2,
   Flag,
-  Lock,
-  Moon,
+  Menu,
   RotateCcw,
+  RotateCw,
+  Settings,
   Sparkles,
-  Sun,
-  Volume2,
-  VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
@@ -22,6 +21,7 @@ import {
   LanMatchInfo,
   LanStateSnapshot,
   PIECE_GLYPHS,
+  ScreenId,
   Side,
   SidePreference,
   StudyPreset,
@@ -32,6 +32,13 @@ import {
 import { isTauriRuntime, studioClient } from './services/engineClient';
 import { INITIAL_FEN, parseFenBoard } from './services/browserFallback';
 import { soundEngine } from './services/sound';
+import { HomeScreen } from './components/HomeScreen';
+import {
+  PvpSetupScreen,
+  SettingsScreen,
+  StudySelectScreen,
+  SubScreenHeader,
+} from './components/SecondaryScreens';
 import { ChessBoard } from './components/ChessBoard';
 import { LanLobby } from './components/LanLobby';
 import { SidePanel } from './components/SidePanel';
@@ -40,7 +47,9 @@ import {
   FenPgnModal,
   LanPromptModal,
   LanPromptState,
+  NicknameModal,
 } from './components/Modals';
+import appIconUrl from './assets/app-icon.png?inline';
 
 function getStored<T>(key: string, fallback: T): T {
   try {
@@ -64,9 +73,16 @@ function formatClock(ms: number): string {
 }
 
 export const App: React.FC = () => {
+  // Hierarchical Screen Router (Home -> Secondary Setup/Lobby/Study/Settings -> Play)
+  const [screen, setScreen] = useState<ScreenId>('home');
+  const [settingsReturnTo, setSettingsReturnTo] = useState<ScreenId>('home');
+
   const [snapshot, setSnapshot] = useState<BoardSnapshot | null>(null);
-  const [mode, setMode] = useState<GameMode>(() => getStored<GameMode>('xq_v2_mode', 'vsHuman'));
+  const [mode, setMode] = useState<GameMode>('vsHuman');
+  const [studyTitle, setStudyTitle] = useState<string>('标准开局');
   const [flipped, setFlipped] = useState(false);
+
+  // Persisted Preferences (managed inside dedicated Settings secondary screen)
   const [faceToFacePieces, setFaceToFacePieces] = useState<boolean>(() =>
     getStored('xq_v2_face2face', false)
   );
@@ -103,11 +119,13 @@ export const App: React.FC = () => {
   const [pendingLanAction, setPendingLanAction] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
-  // Replay, Modals & Feedback
+  // Replay, Collapsible Menu & Modals
   const [reviewPly, setReviewPly] = useState<number | null>(null);
   const [checkBannerKey, setCheckBannerKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [matchMenuOpen, setMatchMenuOpen] = useState(false);
   const [aiLockedOpen, setAiLockedOpen] = useState(false);
+  const [nicknameModalOpen, setNicknameModalOpen] = useState(false);
   const [fenPgnOpen, setFenPgnOpen] = useState(false);
   const [pgnCache, setPgnCache] = useState('');
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
@@ -131,15 +149,20 @@ export const App: React.FC = () => {
     setClockPaused(false);
   }, []);
 
+  const openSettings = useCallback(
+    (from: ScreenId) => {
+      setMatchMenuOpen(false);
+      setSettingsReturnTo(from);
+      setScreen('settings');
+    },
+    []
+  );
+
   // Persist user preferences & resolve theme
   useEffect(() => {
     soundEngine.enabled = soundEnabled;
     window.localStorage.setItem('xq_sound', JSON.stringify(soundEnabled));
   }, [soundEnabled]);
-
-  useEffect(() => {
-    window.localStorage.setItem('xq_v2_mode', JSON.stringify(mode));
-  }, [mode]);
 
   useEffect(() => {
     window.localStorage.setItem('xq_v2_face2face', JSON.stringify(faceToFacePieces));
@@ -174,7 +197,7 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener('change', apply);
   }, [themeMode]);
 
-  // Initial board load
+  // Initial snapshot load
   useEffect(() => {
     let active = true;
     void studioClient.getSnapshot().then((snap) => {
@@ -185,9 +208,9 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Auto-start LAN discovery whenever user visits LAN tab (and keep running while in LAN match)
+  // Auto-start LAN discovery whenever user enters LAN lobby
   useEffect(() => {
-    if (mode !== 'lan') return;
+    if (screen !== 'lanLobby') return;
     let mounted = true;
     void studioClient
       .lanStart(nickname)
@@ -201,9 +224,9 @@ export const App: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, [mode, nickname, showToast]);
+  }, [nickname, screen, showToast]);
 
-  // Subscribe to real-time LAN events pushed by Rust `xiangqi-net` (or BroadcastChannel preview)
+  // Subscribe to real-time LAN events
   useEffect(() => {
     let unsub: (() => void) | null = null;
 
@@ -235,13 +258,14 @@ export const App: React.FC = () => {
               pendingIncoming: null,
             }));
             setMode('lan');
+            setScreen('play');
             setFlipped(info.mySide === 'black');
-            setFaceToFacePieces(false);
             setTimeControl(info.timeControl);
             resetClocks(info.timeControl);
             setChatMessages([]);
             setPendingLanAction(null);
             setReviewPly(null);
+            setMatchMenuOpen(false);
             void studioClient.newGame().then((snap) => setSnapshot(snap));
             soundEngine.playMove();
             showToast(
@@ -252,8 +276,7 @@ export const App: React.FC = () => {
 
           case 'opponentMove': {
             const prevSnap = snapshotRef.current;
-            const isCapture =
-              prevSnap?.board[ev.toRow]?.[ev.toCol] !== null;
+            const isCapture = prevSnap?.board[ev.toRow]?.[ev.toCol] !== null;
             void studioClient
               .playMove(ev.fromRow, ev.fromCol, ev.toRow, ev.toCol)
               .then((next) => {
@@ -313,12 +336,10 @@ export const App: React.FC = () => {
 
           case 'opponentResigned': {
             const oppSide: Side = lanMatchRef.current?.mySide === 'red' ? 'black' : 'red';
-            void studioClient
-              .resignGame(oppSide, `${ev.byName} 认输`)
-              .then((next) => {
-                setSnapshot(next);
-                soundEngine.playGameOver();
-              });
+            void studioClient.resignGame(oppSide, `${ev.byName} 认输`).then((next) => {
+              setSnapshot(next);
+              soundEngine.playGameOver();
+            });
             showToast(`${ev.byName} 已认输，你获胜！`);
             break;
           }
@@ -382,9 +403,10 @@ export const App: React.FC = () => {
     };
   }, [resetClocks, showToast]);
 
-  // Real-time Chess Clock Ticker (runs for vsHuman & active LAN match when clock > 0)
+  // Dual Chess Clock Ticker (only active on PLAY screen during ongoing timed matches)
   const activeTimeControl = mode === 'lan' && lanMatch ? lanMatch.timeControl : timeControl;
   const clockActive =
+    screen === 'play' &&
     activeTimeControl.initialSecs > 0 &&
     !clockPaused &&
     snapshot !== null &&
@@ -423,15 +445,70 @@ export const App: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [clockActive, snapshot]);
 
-  // Core Actions
+  // Match Actions
+  const startLocalPvp = useCallback(async () => {
+    const next = await studioClient.newGame();
+    setSnapshot(next);
+    setMode('vsHuman');
+    setFlipped(false);
+    setReviewPly(null);
+    setMatchMenuOpen(false);
+    resetClocks(timeControl);
+    setScreen('play');
+    soundEngine.playSelect();
+  }, [resetClocks, timeControl]);
+
+  const startStudyPreset = useCallback(
+    async (preset: StudyPreset) => {
+      const next = await studioClient.loadFen(preset.fen);
+      setSnapshot(next);
+      setMode('study');
+      setStudyTitle(preset.title);
+      setFlipped(false);
+      setReviewPly(null);
+      setMatchMenuOpen(false);
+      setScreen('play');
+      soundEngine.playSelect();
+    },
+    []
+  );
+
+  const startStudyCustomFen = useCallback(async (fen: string) => {
+    const next = await studioClient.loadFen(fen);
+    setSnapshot(next);
+    setMode('study');
+    setStudyTitle('自定义残局');
+    setFlipped(false);
+    setReviewPly(null);
+    setMatchMenuOpen(false);
+    setScreen('play');
+    soundEngine.playSelect();
+  }, []);
+
   const handleNewGame = useCallback(async () => {
     if (mode === 'lan' && lanMatch) return;
     const next = await studioClient.newGame();
     setSnapshot(next);
     setReviewPly(null);
     resetClocks(timeControl);
+    setMatchMenuOpen(false);
     soundEngine.playSelect();
   }, [lanMatch, mode, resetClocks, timeControl]);
+
+  const handleLeavePlay = useCallback(async () => {
+    setMatchMenuOpen(false);
+    setMobileSheetOpen(false);
+    if (mode === 'lan' && lanMatch) {
+      await studioClient.lanLeaveMatch();
+      setLanMatch(null);
+      setPendingLanAction(null);
+      setLanState((prev) => ({ ...prev, activeMatch: null }));
+      setScreen('lanLobby');
+      showToast('已退出联机房间');
+      return;
+    }
+    setScreen('home');
+  }, [lanMatch, mode, showToast]);
 
   const handleUndo = useCallback(async () => {
     if (!snapshot || !snapshot.canUndo) return;
@@ -489,7 +566,6 @@ export const App: React.FC = () => {
         setSnapshot(next);
         setReviewPly(null);
 
-        // Apply Fischer clock increment
         let updatedRemMs: number | null = null;
         if (activeTimeControl.initialSecs > 0) {
           const inc = activeTimeControl.incrementSecs * 1000;
@@ -579,9 +655,9 @@ export const App: React.FC = () => {
     return {
       red: '红方',
       black: '黑方',
-      event: mode === 'study' ? 'Xiangqi Study' : 'Xiangqi Pass-and-Play',
+      event: mode === 'study' ? `Xiangqi Study - ${studyTitle}` : 'Xiangqi Pass-and-Play',
     };
-  }, [lanMatch, mode, nickname]);
+  }, [lanMatch, mode, nickname, studyTitle]);
 
   const handleCopyPgn = useCallback(async () => {
     const names = computePgnNames();
@@ -596,13 +672,14 @@ export const App: React.FC = () => {
   }, [computePgnNames, showToast]);
 
   const handleOpenFenPgn = useCallback(async () => {
+    setMatchMenuOpen(false);
     const names = computePgnNames();
     const pgn = await studioClient.exportPgn(names.red, names.black, names.event);
     setPgnCache(pgn);
     setFenPgnOpen(true);
   }, [computePgnNames]);
 
-  const handleLoadFen = useCallback(
+  const handleLoadFenInPlay = useCallback(
     async (fen: string) => {
       const next = await studioClient.loadFen(fen);
       setSnapshot(next);
@@ -613,12 +690,16 @@ export const App: React.FC = () => {
     [resetClocks, showToast, timeControl]
   );
 
-  const handleSelectStudyPreset = useCallback(
-    async (preset: StudyPreset) => {
-      await handleLoadFen(preset.fen);
-      showToast(`已载入：${preset.title}`);
+  const updateNickname = useCallback(
+    async (name: string) => {
+      setNickname(name);
+      if (lanState.running) {
+        const st = await studioClient.lanStart(name);
+        setLanState(st);
+      }
+      showToast(`昵称已更新为「${name}」`);
     },
-    [handleLoadFen, showToast]
+    [lanState.running, showToast]
   );
 
   const cycleTheme = useCallback(() => {
@@ -627,12 +708,40 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  // Desktop keyboard shortcuts & Tauri native menu events
+  // Keyboard shortcuts & Esc hierarchical back
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
+      if (e.key === 'Escape') {
+        if (matchMenuOpen) {
+          setMatchMenuOpen(false);
+          return;
+        }
+        if (fenPgnOpen) {
+          setFenPgnOpen(false);
+          return;
+        }
+        if (aiLockedOpen) {
+          setAiLockedOpen(false);
+          return;
+        }
+        if (nicknameModalOpen) {
+          setNicknameModalOpen(false);
+          return;
+        }
+        if (screen === 'settings') {
+          setScreen(settingsReturnTo);
+          return;
+        }
+        if (screen === 'pvpSetup' || screen === 'lanLobby' || screen === 'studySelect') {
+          setScreen('home');
+          return;
+        }
+      }
+      if (screen !== 'play') return;
+
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -655,14 +764,26 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNewGame, handleUndo, reviewPly, snapshot]);
+  }, [
+    aiLockedOpen,
+    fenPgnOpen,
+    handleNewGame,
+    handleUndo,
+    matchMenuOpen,
+    nicknameModalOpen,
+    reviewPly,
+    screen,
+    settingsReturnTo,
+    snapshot,
+  ]);
 
+  // Native Desktop Menu Bar integration
   useEffect(() => {
     let unsub: (() => void) | null = null;
     void studioClient
       .subscribeMenuActions((action) => {
-        if (action === 'menu_new_game') void handleNewGame();
-        else if (action === 'menu_undo') void handleUndo();
+        if (action === 'menu_new_game' && screen === 'play') void handleNewGame();
+        else if (action === 'menu_undo' && screen === 'play') void handleUndo();
         else if (action === 'menu_flip_board') setFlipped((f) => !f);
         else if (action === 'menu_face_to_face') setFaceToFacePieces((v) => !v);
         else if (action === 'menu_toggle_theme') cycleTheme();
@@ -678,9 +799,9 @@ export const App: React.FC = () => {
     return () => {
       unsub?.();
     };
-  }, [cycleTheme, handleCopyPgn, handleNewGame, handleUndo, showToast, snapshot]);
+  }, [cycleTheme, handleCopyPgn, handleNewGame, handleUndo, screen, showToast, snapshot]);
 
-  // Displayed board (live vs historical replay ply)
+  // Compute displayed board (live vs historical replay ply)
   const displayView = useMemo(() => {
     if (!snapshot) return null;
     if (reviewPly === null) {
@@ -717,23 +838,6 @@ export const App: React.FC = () => {
     return { redCaptured, blackCaptured };
   }, [snapshot]);
 
-  if (!snapshot || !displayView) {
-    return (
-      <div
-        className="flex h-full items-center justify-center text-sm"
-        style={{ color: 'var(--text-secondary)' }}
-      >
-        正在初始化象棋内核...
-      </div>
-    );
-  }
-
-  const showLanLobby = mode === 'lan' && lanMatch === null;
-  const interactive =
-    !displayView.isReviewing &&
-    snapshot.status.type === 'ongoing' &&
-    (mode !== 'lan' || (lanMatch !== null && snapshot.turn === lanMatch.mySide));
-
   const topSide: Side = flipped ? 'red' : 'black';
   const botSide: Side = flipped ? 'black' : 'red';
 
@@ -751,183 +855,275 @@ export const App: React.FC = () => {
   const showClock = activeTimeControl.initialSecs > 0 && mode !== 'study';
 
   const statusMessage =
-    snapshot.status.type === 'redWin'
+    snapshot?.status.type === 'redWin'
       ? `红方胜 · ${snapshot.status.reason}`
-      : snapshot.status.type === 'blackWin'
+      : snapshot?.status.type === 'blackWin'
       ? `黑方胜 · ${snapshot.status.reason}`
-      : snapshot.status.type === 'draw'
+      : snapshot?.status.type === 'draw'
       ? `和棋 · ${snapshot.status.reason}`
       : null;
 
+  const playHeaderTitle =
+    mode === 'lan' && lanMatch
+      ? `联机对战 · ${lanMatch.opponentName}`
+      : mode === 'study'
+      ? `残局推演 · ${studyTitle}`
+      : '面对面对战';
+
+  const interactive =
+    snapshot !== null &&
+    displayView !== null &&
+    !displayView.isReviewing &&
+    snapshot.status.type === 'ongoing' &&
+    (mode !== 'lan' || (lanMatch !== null && snapshot.turn === lanMatch.mySide));
+
   return (
     <div className="safe-top safe-bottom flex h-full flex-col overflow-hidden">
-      {/* Native Top Bar */}
-      <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5"
-        style={{
-          background: 'var(--bg-surface)',
-          borderColor: 'var(--border-hairline)',
-        }}
-      >
-        <div className="flex items-center gap-2.5">
-          <img
-            src="/app-icon.png"
-            alt="中国象棋"
-            className="h-8 w-8 rounded-lg object-cover shadow-xs"
+      {/* =================================================================== */}
+      {/* LEVEL 1: HOME / MAIN MENU SCREEN                                    */}
+      {/* =================================================================== */}
+      {screen === 'home' && (
+        <HomeScreen
+          nickname={nickname}
+          lanActiveMatchOpponent={lanMatch?.opponentName ?? null}
+          onOpenPvpSetup={() => setScreen('pvpSetup')}
+          onOpenLanLobby={() => {
+            if (lanMatch) {
+              setMode('lan');
+              setScreen('play');
+            } else {
+              setScreen('lanLobby');
+            }
+          }}
+          onOpenStudySelect={() => setScreen('studySelect')}
+          onOpenAiLocked={() => setAiLockedOpen(true)}
+          onOpenSettings={() => openSettings('home')}
+          onEditNickname={() => setNicknameModalOpen(true)}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* LEVEL 2A: PVP SETUP SCREEN                                          */}
+      {/* =================================================================== */}
+      {screen === 'pvpSetup' && (
+        <PvpSetupScreen
+          timeControl={timeControl}
+          faceToFacePieces={faceToFacePieces}
+          onTimeControlChange={setTimeControl}
+          onToggleFaceToFace={() => setFaceToFacePieces((v) => !v)}
+          onStartMatch={() => void startLocalPvp()}
+          onBack={() => setScreen('home')}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* LEVEL 2B: LAN MULTIPLAYER LOBBY SCREEN                              */}
+      {/* =================================================================== */}
+      {screen === 'lanLobby' && (
+        <div className="animate-screen-forward flex h-full flex-col overflow-hidden">
+          <SubScreenHeader
+            title="局域网联机大厅"
+            subtitle="同网段自动发现棋友，或手动输入 IP:端口 直连"
+            onBack={() => setScreen('home')}
+            rightSlot={
+              <button
+                type="button"
+                onClick={() => openSettings('lanLobby')}
+                className="tactile-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                设置
+              </button>
+            }
           />
-          <div className="hidden sm:block">
-            <h1 className="text-sm font-semibold leading-tight tracking-tight">中国象棋</h1>
-            <p className="text-[11px] leading-tight" style={{ color: 'var(--text-muted)' }}>
-              Xiangqi Studio
-            </p>
-          </div>
-        </div>
-
-        {/* Mode Switcher: Real-Time Modes Unlocked + AI Cleanly Parked */}
-        <nav
-          aria-label="对弈模式"
-          className="flex items-center gap-0.5 rounded-xl p-1"
-          style={{ background: 'var(--bg-subtle)' }}
-        >
-          {(
-            [
-              ['vsHuman', '面对面'],
-              ['lan', '局域网联机'],
-              ['study', '推演复盘'],
-            ] as [GameMode, string][]
-          ).map(([m, label]) => {
-            const active = mode === m;
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  if (m === mode) return;
-                  if (lanMatch && m !== 'lan') {
-                    showToast('请先退出当前联机房间再切换模式');
-                    return;
-                  }
-                  setMode(m);
-                  if (m !== 'lan') {
-                    setFlipped(false);
-                    setReviewPly(null);
-                  }
-                }}
-                className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-all sm:px-3"
-                style={{
-                  background: active ? 'var(--bg-elevated)' : 'transparent',
-                  color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  boxShadow: active ? '0 1px 2px rgba(0,0,0,0.08)' : 'none',
-                }}
-              >
-                {m === 'lan' && lanMatch && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                )}
-                {label}
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setAiLockedOpen(true)}
-            className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium opacity-65 transition-opacity hover:opacity-100"
-            style={{ color: 'var(--text-muted)' }}
-            title="新一代 Xiangqi SI 模型训练中，暂未解锁"
-          >
-            <Lock className="h-3 w-3" />
-            <span className="hidden sm:inline">人机</span>
-          </button>
-        </nav>
-
-        {/* Right Toolbar Utilities */}
-        <div className="flex items-center gap-1">
-          {!showLanLobby && (
-            <>
-              <button
-                type="button"
-                onClick={() => setFlipped((f) => !f)}
-                className="rounded-lg p-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-                title="翻转棋盘 (F)"
-              >
-                <ArrowUpDown className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleOpenFenPgn()}
-                className="hidden rounded-lg p-1.5 transition-colors hover:bg-black/5 sm:inline-flex dark:hover:bg-white/5"
-                title="FEN / PGN 棋谱导入导出"
-              >
-                <FileCode2 className="h-4 w-4" />
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((s) => !s)}
-            className="rounded-lg p-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-            title={soundEnabled ? '关闭落子音效' : '开启落子音效'}
-          >
-            {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={cycleTheme}
-            className="rounded-lg p-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
-            title={`主题：${
-              themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '宣纸浅色' : '墨韵深色'
-            }`}
-          >
-            {themeMode === 'dark' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-          </button>
-        </div>
-      </header>
-
-      {/* Main Content Area: Either LAN Lobby or Active Board Workspace */}
-      <main className="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-2.5 sm:p-4 lg:flex-row lg:gap-5 lg:p-5">
-        {showLanLobby ? (
-          <LanLobby
-            lanState={lanState}
-            isTauri={isTauri}
-            nickname={nickname}
-            selectedSidePref={lanSidePref}
-            selectedTimeControl={timeControl}
-            onNicknameSave={async (name) => {
-              setNickname(name);
-              const st = await studioClient.lanStart(name);
-              setLanState(st);
-              showToast(`昵称已更新为「${name}」`);
-            }}
-            onSidePrefChange={setLanSidePref}
-            onTimeControlChange={setTimeControl}
-            onRefresh={async () => {
-              await studioClient.lanRefresh();
-              const st = await studioClient.lanGetState();
-              setLanState(st);
-            }}
-            onSendInvite={async (ip, port) => {
-              try {
-                await studioClient.lanSendInvite(ip, port, lanSidePref, timeControl);
+          <div className="min-h-0 flex-1 overflow-hidden p-3 sm:p-5">
+            <LanLobby
+              lanState={lanState}
+              isTauri={isTauri}
+              nickname={nickname}
+              selectedSidePref={lanSidePref}
+              selectedTimeControl={timeControl}
+              onNicknameSave={updateNickname}
+              onSidePrefChange={setLanSidePref}
+              onTimeControlChange={setTimeControl}
+              onRefresh={async () => {
+                await studioClient.lanRefresh();
                 const st = await studioClient.lanGetState();
                 setLanState(st);
-              } catch (e) {
-                showToast(e instanceof Error ? e.message : String(e));
-              }
+              }}
+              onSendInvite={async (ip, port) => {
+                try {
+                  await studioClient.lanSendInvite(ip, port, lanSidePref, timeControl);
+                  const st = await studioClient.lanGetState();
+                  setLanState(st);
+                } catch (e) {
+                  showToast(e instanceof Error ? e.message : String(e));
+                }
+              }}
+              onCancelInvite={async () => {
+                await studioClient.lanCancelInvite();
+                setLanState((prev) => ({ ...prev, pendingOutgoingTo: null }));
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* LEVEL 2C: STUDY & ENDGAME SELECTION SCREEN                          */}
+      {/* =================================================================== */}
+      {screen === 'studySelect' && (
+        <StudySelectScreen
+          onSelectPreset={(p) => void startStudyPreset(p)}
+          onLoadCustomFen={startStudyCustomFen}
+          onBack={() => setScreen('home')}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* LEVEL 2D: DEDICATED OPTIONS & SETTINGS SCREEN                       */}
+      {/* =================================================================== */}
+      {screen === 'settings' && (
+        <SettingsScreen
+          themeMode={themeMode}
+          soundEnabled={soundEnabled}
+          showCoords={showCoords}
+          faceToFacePieces={faceToFacePieces}
+          timeControl={timeControl}
+          nickname={nickname}
+          onThemeChange={setThemeMode}
+          onToggleSound={() => setSoundEnabled((s) => !s)}
+          onToggleCoords={() => setShowCoords((v) => !v)}
+          onToggleFaceToFace={() => setFaceToFacePieces((v) => !v)}
+          onTimeControlChange={(tc) => {
+            setTimeControl(tc);
+            if (snapshot && snapshot.history.length === 0) resetClocks(tc);
+          }}
+          onNicknameChange={(n) => void updateNickname(n)}
+          onBack={() => setScreen(settingsReturnTo)}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* LEVEL 3: IMMERSIVE PLAY SCREEN (WITH COLLAPSIBLE IN-GAME MENU)      */}
+      {/* =================================================================== */}
+      {screen === 'play' && snapshot && displayView && (
+        <div className="animate-screen-forward flex h-full flex-col overflow-hidden">
+          {/* Calm Minimal Play Header: Back | Mode Title | Collapsible Menu */}
+          <header
+            className="relative z-30 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
             }}
-            onCancelInvite={async () => {
-              await studioClient.lanCancelInvite();
-              setLanState((prev) => ({ ...prev, pendingOutgoingTo: null }));
-            }}
-          />
-        ) : (
-          <>
-            {/* Left / Center Board Stage */}
+          >
+            <button
+              type="button"
+              onClick={() => void handleLeavePlay()}
+              className="tactile-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{mode === 'lan' ? '退出房间' : '主菜单'}</span>
+            </button>
+
+            <div className="flex min-w-0 items-center gap-2 text-center">
+              <img
+                src={appIconUrl}
+                alt=""
+                className="hidden h-6 w-6 rounded-md object-cover sm:block"
+              />
+              <span className="truncate text-sm font-semibold">{playHeaderTitle}</span>
+            </div>
+
+            {/* Collapsible In-Game Menu Trigger */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMatchMenuOpen((o) => !o)}
+                className="tactile-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+              >
+                <Menu className="h-3.5 w-3.5" />
+                <span>菜单</span>
+              </button>
+
+              {matchMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setMatchMenuOpen(false)}
+                  />
+                  <div
+                    className="surface-panel absolute right-0 top-11 z-40 w-52 space-y-1 rounded-2xl p-2 shadow-2xl"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFlipped((f) => !f);
+                        setMatchMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                    >
+                      <ArrowUpDown className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+                      翻转棋盘 (F)
+                    </button>
+
+                    {mode === 'vsHuman' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFaceToFacePieces((v) => !v);
+                          setMatchMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <RotateCw className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+                          180° 对坐模式
+                        </span>
+                        <span
+                          className="text-[10px] font-semibold"
+                          style={{
+                            color: faceToFacePieces ? 'var(--accent-gold)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {faceToFacePieces ? '开' : '关'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenFenPgn()}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-subtle)]"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5" style={{ color: 'var(--accent-gold)' }} />
+                      FEN / 中文 PGN 棋谱
+                    </button>
+
+                    <div
+                      className="my-1 border-t"
+                      style={{ borderColor: 'var(--border-hairline)' }}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => openSettings('play')}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors hover:bg-[var(--bg-subtle)]"
+                    >
+                      <Settings className="h-3.5 w-3.5" style={{ color: 'var(--accent-red)' }} />
+                      选项设置...
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </header>
+
+          {/* Main Board & SidePanel Stage */}
+          <main className="mx-auto flex min-h-0 w-full max-w-[1320px] flex-1 flex-col gap-3 overflow-hidden p-2.5 sm:p-4 lg:flex-row lg:gap-5 lg:p-5">
             <section className="flex min-h-0 flex-1 flex-col items-center justify-center">
               <div className="flex h-full min-h-0 w-full max-w-[680px] flex-col gap-2">
-                {/* Top Player Strip + Chess Clock */}
+                {/* Top Player Strip + Clock */}
                 <div className="flex shrink-0 items-center justify-between gap-2 px-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -961,20 +1157,14 @@ export const App: React.FC = () => {
 
                   {showClock && (
                     <div
-                      className="tabular-nums flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold"
+                      className="surface-panel tabular-nums flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-bold"
                       style={{
-                        background:
-                          snapshot.turn === topSide && snapshot.status.type === 'ongoing'
-                            ? sideClockMs(topSide) < 30_000
-                              ? 'var(--accent-red-soft)'
-                              : 'var(--bg-elevated)'
-                            : 'var(--bg-surface)',
                         borderColor:
                           snapshot.turn === topSide && snapshot.status.type === 'ongoing'
                             ? sideClockMs(topSide) < 30_000
                               ? 'var(--accent-red)'
-                              : 'var(--border-strong)'
-                            : 'var(--border-hairline)',
+                              : 'var(--accent-gold)'
+                            : undefined,
                         color:
                           sideClockMs(topSide) < 30_000
                             ? 'var(--accent-red)'
@@ -987,7 +1177,7 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                {/* Full-Fit Vector SVG ChessBoard */}
+                {/* Vector SVG ChessBoard */}
                 <div className="relative min-h-0 flex-1">
                   <ChessBoard
                     board={displayView.board}
@@ -1006,11 +1196,7 @@ export const App: React.FC = () => {
 
                   {displayView.isReviewing && (
                     <div
-                      className="pointer-events-auto absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border px-3.5 py-1 text-xs font-medium shadow-lg backdrop-blur-md"
-                      style={{
-                        background: 'var(--bg-elevated)',
-                        borderColor: 'var(--border-strong)',
-                      }}
+                      className="surface-panel pointer-events-auto absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium shadow-xl"
                     >
                       <span style={{ color: 'var(--accent-gold)' }}>复盘第 {reviewPly} 着</span>
                       <button
@@ -1025,7 +1211,7 @@ export const App: React.FC = () => {
 
                   {statusMessage && !displayView.isReviewing && (
                     <div
-                      className="surface-panel absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-2xl px-4 py-2.5 shadow-xl"
+                      className="surface-panel absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-2xl px-4 py-2.5 shadow-2xl"
                       style={{ borderColor: 'var(--accent-gold)' }}
                     >
                       <span
@@ -1041,8 +1227,7 @@ export const App: React.FC = () => {
                             await studioClient.lanRequestRematch();
                             setPendingLanAction('已发送再来一局邀请，等待对手确认...');
                           }}
-                          className="rounded-lg px-3 py-1 text-xs font-semibold text-white"
-                          style={{ background: 'var(--accent-red)' }}
+                          className="tactile-btn-primary rounded-xl px-3 py-1 text-xs font-semibold"
                         >
                           再来一局
                         </button>
@@ -1050,8 +1235,7 @@ export const App: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleNewGame()}
-                          className="rounded-lg px-3 py-1 text-xs font-semibold text-white"
-                          style={{ background: 'var(--accent-red)' }}
+                          className="tactile-btn-primary rounded-xl px-3 py-1 text-xs font-semibold"
                         >
                           再来一局
                         </button>
@@ -1060,7 +1244,7 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                {/* Bottom Player Strip + Chess Clock */}
+                {/* Bottom Player Strip + Clock */}
                 <div className="flex shrink-0 items-center justify-between gap-2 px-1">
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -1092,49 +1276,32 @@ export const App: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowCoords((v) => !v)}
-                      className="text-[11px] transition-colors hover:underline"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {showCoords ? '隐藏坐标' : '显示坐标'}
-                    </button>
-
-                    {showClock && (
-                      <div
-                        className="tabular-nums flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold"
-                        style={{
-                          background:
-                            snapshot.turn === botSide && snapshot.status.type === 'ongoing'
-                              ? sideClockMs(botSide) < 30_000
-                                ? 'var(--accent-red-soft)'
-                                : 'var(--bg-elevated)'
-                              : 'var(--bg-surface)',
-                          borderColor:
-                            snapshot.turn === botSide && snapshot.status.type === 'ongoing'
-                              ? sideClockMs(botSide) < 30_000
-                                ? 'var(--accent-red)'
-                                : 'var(--border-strong)'
-                              : 'var(--border-hairline)',
-                          color:
-                            sideClockMs(botSide) < 30_000
+                  {showClock && (
+                    <div
+                      className="surface-panel tabular-nums flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-bold"
+                      style={{
+                        borderColor:
+                          snapshot.turn === botSide && snapshot.status.type === 'ongoing'
+                            ? sideClockMs(botSide) < 30_000
                               ? 'var(--accent-red)'
-                              : 'var(--text-primary)',
-                        }}
-                      >
-                        <Clock className="h-3 w-3 opacity-70" />
-                        {formatClock(sideClockMs(botSide))}
-                      </div>
-                    )}
-                  </div>
+                              : 'var(--accent-gold)'
+                            : undefined,
+                        color:
+                          sideClockMs(botSide) < 30_000
+                            ? 'var(--accent-red)'
+                            : 'var(--text-primary)',
+                      }}
+                    >
+                      <Clock className="h-3 w-3 opacity-70" />
+                      {formatClock(sideClockMs(botSide))}
+                    </div>
+                  )}
                 </div>
               </div>
             </section>
 
             {/* Right Desktop SidePanel */}
-            <div className="hidden h-full w-[356px] shrink-0 lg:block xl:w-[380px]">
+            <div className="hidden h-full w-[348px] shrink-0 lg:block xl:w-[372px]">
               <SidePanel
                 mode={mode}
                 status={snapshot.status}
@@ -1143,24 +1310,17 @@ export const App: React.FC = () => {
                 canUndo={snapshot.canUndo}
                 timeControl={timeControl}
                 clockPaused={clockPaused}
-                faceToFacePieces={faceToFacePieces}
                 lanMatch={lanMatch}
                 chatMessages={chatMessages}
                 pendingLanAction={pendingLanAction}
-                onTimeControlChange={(tc) => {
-                  setTimeControl(tc);
-                  resetClocks(tc);
-                }}
                 onToggleClockPause={() => setClockPaused((p) => !p)}
-                onToggleFaceToFace={() => setFaceToFacePieces((v) => !v)}
                 onReviewPlyChange={setReviewPly}
                 onUndo={() => void handleUndo()}
                 onOfferDraw={() => void handleOfferDraw()}
                 onResign={() => void handleResign()}
                 onNewGame={() => void handleNewGame()}
                 onCopyPgn={() => void handleCopyPgn()}
-                onOpenFenModal={() => void handleOpenFenPgn()}
-                onSelectStudyPreset={(p) => void handleSelectStudyPreset(p)}
+                onOpenStudySelect={() => setScreen('studySelect')}
                 onLanSendChat={async (text) => {
                   await studioClient.lanSendChat(text);
                   setChatMessages((prev) => [
@@ -1178,202 +1338,170 @@ export const App: React.FC = () => {
                   await studioClient.lanRequestRematch();
                   setPendingLanAction('已发送再来一局邀请，等待对手确认...');
                 }}
-                onLanLeaveMatch={async () => {
-                  await studioClient.lanLeaveMatch();
-                  setLanMatch(null);
-                  setPendingLanAction(null);
-                  setLanState((prev) => ({ ...prev, activeMatch: null }));
-                  showToast('已退出联机房间');
-                }}
+                onLanLeaveMatch={() => void handleLeavePlay()}
               />
             </div>
-          </>
-        )}
-      </main>
+          </main>
 
-      {/* Mobile Native Bottom Action Bar */}
-      {!showLanLobby && (
-        <footer
-          className="grid shrink-0 grid-cols-5 border-t px-2 py-1.5 lg:hidden"
-          style={{
-            background: 'var(--bg-surface)',
-            borderColor: 'var(--border-hairline)',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => (mode === 'lan' ? setMobileSheetOpen(true) : void handleNewGame())}
-            className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px]"
-            style={{ color: 'var(--accent-red)' }}
+          {/* Mobile Bottom Action Bar */}
+          <footer
+            className="grid shrink-0 grid-cols-4 border-t px-2 py-1.5 lg:hidden"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border-hairline)',
+            }}
           >
-            {mode === 'lan' ? <Wifi className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
-            <span>{mode === 'lan' ? '房间' : '新局'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => (mode === 'lan' ? setMobileSheetOpen(true) : void handleNewGame())}
+              className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px]"
+              style={{ color: 'var(--accent-red)' }}
+            >
+              {mode === 'lan' ? <Wifi className="h-4 w-4" /> : <Sparkles className="h-4 w-4" />}
+              <span>{mode === 'lan' ? '房间' : '重开'}</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={!snapshot.canUndo}
-            onClick={() => void handleUndo()}
-            className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] disabled:opacity-35"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <RotateCcw className="h-4 w-4" />
-            <span>悔棋</span>
-          </button>
+            <button
+              type="button"
+              disabled={!snapshot.canUndo}
+              onClick={() => void handleUndo()}
+              className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] disabled:opacity-35"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>悔棋</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={snapshot.status.type !== 'ongoing'}
-            onClick={() => void handleResign()}
-            className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] disabled:opacity-35"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <Flag className="h-4 w-4" />
-            <span>认输</span>
-          </button>
+            <button
+              type="button"
+              disabled={snapshot.status.type !== 'ongoing'}
+              onClick={() => void handleResign()}
+              className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px] disabled:opacity-35"
+              style={{ color: 'var(--text-secondary)' }}
+            >
+              <Flag className="h-4 w-4" />
+              <span>认输</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileSheetOpen(true)}
-            className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px]"
-            style={{ color: 'var(--accent-gold)' }}
-          >
-            <BookOpen className="h-4 w-4" />
-            <span>棋谱</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setMobileSheetOpen(true)}
+              className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px]"
+              style={{ color: 'var(--accent-gold)' }}
+            >
+              <BookOpen className="h-4 w-4" />
+              <span>棋谱</span>
+            </button>
+          </footer>
 
-          <button
-            type="button"
-            onClick={() => void handleOpenFenPgn()}
-            className="flex flex-col items-center gap-0.5 rounded-lg py-1 text-[11px]"
-            style={{ color: 'var(--text-secondary)' }}
-          >
-            <FileCode2 className="h-4 w-4" />
-            <span>PGN</span>
-          </button>
-        </footer>
-      )}
-
-      {/* Mobile Slide-Up Sheet */}
-      {mobileSheetOpen && !showLanLobby && (
-        <div
-          className="fixed inset-0 z-40 flex items-end bg-black/45 backdrop-blur-xs lg:hidden"
-          onClick={() => setMobileSheetOpen(false)}
-        >
-          <div
-            className="flex h-[80vh] w-full flex-col rounded-t-3xl p-3"
-            style={{ background: 'var(--bg-app)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-2 flex items-center justify-between px-2">
-              <span className="text-sm font-semibold">对局控制与棋谱</span>
-              <button
-                type="button"
-                onClick={() => setMobileSheetOpen(false)}
-                className="rounded-lg p-1.5"
+          {/* Mobile Slide-Up Sheet */}
+          {mobileSheetOpen && (
+            <div
+              className="fixed inset-0 z-40 flex items-end bg-black/45 backdrop-blur-xs lg:hidden"
+              onClick={() => setMobileSheetOpen(false)}
+            >
+              <div
+                className="flex h-[78vh] w-full flex-col rounded-t-3xl p-3"
+                style={{ background: 'var(--bg-app)' }}
+                onClick={(e) => e.stopPropagation()}
               >
-                <X className="h-4 w-4" />
-              </button>
+                <div className="mb-2 flex items-center justify-between px-2">
+                  <span className="text-sm font-semibold">棋谱与对局操作</span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileSheetOpen(false)}
+                    className="rounded-lg p-1.5"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1">
+                  <SidePanel
+                    mode={mode}
+                    status={snapshot.status}
+                    history={snapshot.history}
+                    reviewPly={reviewPly}
+                    canUndo={snapshot.canUndo}
+                    timeControl={timeControl}
+                    clockPaused={clockPaused}
+                    lanMatch={lanMatch}
+                    chatMessages={chatMessages}
+                    pendingLanAction={pendingLanAction}
+                    onToggleClockPause={() => setClockPaused((p) => !p)}
+                    onReviewPlyChange={setReviewPly}
+                    onUndo={() => {
+                      setMobileSheetOpen(false);
+                      void handleUndo();
+                    }}
+                    onOfferDraw={() => {
+                      setMobileSheetOpen(false);
+                      void handleOfferDraw();
+                    }}
+                    onResign={() => {
+                      setMobileSheetOpen(false);
+                      void handleResign();
+                    }}
+                    onNewGame={() => {
+                      setMobileSheetOpen(false);
+                      void handleNewGame();
+                    }}
+                    onCopyPgn={() => void handleCopyPgn()}
+                    onOpenStudySelect={() => {
+                      setMobileSheetOpen(false);
+                      setScreen('studySelect');
+                    }}
+                    onLanSendChat={async (text) => {
+                      await studioClient.lanSendChat(text);
+                      setChatMessages((prev) => [
+                        ...prev.slice(-24),
+                        {
+                          id: `mine_${Date.now()}`,
+                          fromName: nickname,
+                          isMine: true,
+                          text,
+                          timestampMs: Date.now(),
+                        },
+                      ]);
+                    }}
+                    onLanRequestRematch={async () => {
+                      setMobileSheetOpen(false);
+                      await studioClient.lanRequestRematch();
+                      setPendingLanAction('已发送再来一局邀请，等待对手确认...');
+                    }}
+                    onLanLeaveMatch={() => void handleLeavePlay()}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="min-h-0 flex-1">
-              <SidePanel
-                mode={mode}
-                status={snapshot.status}
-                history={snapshot.history}
-                reviewPly={reviewPly}
-                canUndo={snapshot.canUndo}
-                timeControl={timeControl}
-                clockPaused={clockPaused}
-                faceToFacePieces={faceToFacePieces}
-                lanMatch={lanMatch}
-                chatMessages={chatMessages}
-                pendingLanAction={pendingLanAction}
-                onTimeControlChange={(tc) => {
-                  setTimeControl(tc);
-                  resetClocks(tc);
-                }}
-                onToggleClockPause={() => setClockPaused((p) => !p)}
-                onToggleFaceToFace={() => setFaceToFacePieces((v) => !v)}
-                onReviewPlyChange={setReviewPly}
-                onUndo={() => {
-                  setMobileSheetOpen(false);
-                  void handleUndo();
-                }}
-                onOfferDraw={() => {
-                  setMobileSheetOpen(false);
-                  void handleOfferDraw();
-                }}
-                onResign={() => {
-                  setMobileSheetOpen(false);
-                  void handleResign();
-                }}
-                onNewGame={() => {
-                  setMobileSheetOpen(false);
-                  void handleNewGame();
-                }}
-                onCopyPgn={() => void handleCopyPgn()}
-                onOpenFenModal={() => {
-                  setMobileSheetOpen(false);
-                  void handleOpenFenPgn();
-                }}
-                onSelectStudyPreset={(p) => {
-                  setMobileSheetOpen(false);
-                  void handleSelectStudyPreset(p);
-                }}
-                onLanSendChat={async (text) => {
-                  await studioClient.lanSendChat(text);
-                  setChatMessages((prev) => [
-                    ...prev.slice(-24),
-                    {
-                      id: `mine_${Date.now()}`,
-                      fromName: nickname,
-                      isMine: true,
-                      text,
-                      timestampMs: Date.now(),
-                    },
-                  ]);
-                }}
-                onLanRequestRematch={async () => {
-                  setMobileSheetOpen(false);
-                  await studioClient.lanRequestRematch();
-                  setPendingLanAction('已发送再来一局邀请，等待对手确认...');
-                }}
-                onLanLeaveMatch={async () => {
-                  setMobileSheetOpen(false);
-                  await studioClient.lanLeaveMatch();
-                  setLanMatch(null);
-                  setPendingLanAction(null);
-                  setLanState((prev) => ({ ...prev, activeMatch: null }));
-                }}
-              />
-            </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Modals */}
+      {/* Global Modals */}
       <AiLockedModal open={aiLockedOpen} onClose={() => setAiLockedOpen(false)} />
+      <NicknameModal
+        open={nicknameModalOpen}
+        initialName={nickname}
+        onConfirm={(n) => void updateNickname(n)}
+        onClose={() => setNicknameModalOpen(false)}
+      />
       <LanPromptModal
         prompt={lanPrompt}
         onRespond={(acc) => void handleLanPromptRespond(acc)}
       />
       <FenPgnModal
         open={fenPgnOpen}
-        currentFen={snapshot.fen}
+        currentFen={snapshot?.fen ?? INITIAL_FEN}
         currentPgn={pgnCache}
         allowImportFen={mode !== 'lan'}
         onClose={() => setFenPgnOpen(false)}
-        onLoadFen={handleLoadFen}
+        onLoadFen={handleLoadFenInPlay}
       />
 
       {toast && (
         <div
-          className="fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-lg lg:bottom-6"
-          style={{
-            background: 'var(--bg-elevated)',
-            borderColor: 'var(--border-strong)',
-            color: 'var(--text-primary)',
-          }}
+          className="surface-panel fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-1.5 text-xs font-medium shadow-xl lg:bottom-6"
+          style={{ borderColor: 'var(--border-strong)' }}
         >
           {toast}
         </div>

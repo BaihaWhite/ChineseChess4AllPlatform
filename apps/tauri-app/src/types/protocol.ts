@@ -146,6 +146,13 @@ export interface ChatMessage {
 }
 
 export type GameMode = 'vsHuman' | 'lan' | 'study';
+export type ScreenId =
+  | 'home'
+  | 'pvpSetup'
+  | 'lanLobby'
+  | 'studySelect'
+  | 'play'
+  | 'settings';
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface StudyPreset {
