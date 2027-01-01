@@ -770,12 +770,11 @@ export const App: React.FC = () => {
         }}
       >
         <div className="flex items-center gap-2.5">
-          <div
-            className="font-serif-xiangqi flex h-8 w-8 items-center justify-center rounded-lg text-base font-bold text-white shadow-xs"
-            style={{ background: 'var(--accent-red)' }}
-          >
-            帅
-          </div>
+          <img
+            src="/app-icon.png"
+            alt="中国象棋"
+            className="h-8 w-8 rounded-lg object-cover shadow-xs"
+          />
           <div className="hidden sm:block">
             <h1 className="text-sm font-semibold leading-tight tracking-tight">中国象棋</h1>
             <p className="text-[11px] leading-tight" style={{ color: 'var(--text-muted)' }}>

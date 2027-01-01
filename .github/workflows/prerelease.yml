@@ -201,10 +201,22 @@ jobs:
         working-directory: apps/tauri-app
         run: npm ci
 
-      - name: Initialize Tauri Android project & add LAN permissions
+      - name: Initialize Tauri Android project, generate app icons & add LAN permissions
         working-directory: apps/tauri-app
         run: |
           npx tauri android init --ci
+          cp src-tauri/icons/icon.png /tmp/source-icon.png
+          npx tauri icon /tmp/source-icon.png
+          BG_XML="src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml"
+          if [ -f "$BG_XML" ]; then
+            cat > "$BG_XML" << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#F5E6C8</color>
+          </resources>
+          EOF
+          fi
+          find src-tauri/gen/android/app/src/main/res -name "ic_launcher*" | sort
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           python3 - "$MANIFEST" << 'PY'
           import sys
@@ -280,6 +292,7 @@ jobs:
             --ks-pass "pass:$KS_PASS" \
             --ks-key-alias "$ALIAS" \
             --key-pass "pass:$K_PASS" \
+            --v4-signing-enabled false \
             --out release-assets/XiangqiStudio-android-arm64.apk \
             /tmp/aligned.apk
           "$APKSIGNER" verify --verbose release-assets/XiangqiStudio-android-arm64.apk
