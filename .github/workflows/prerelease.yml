@@ -1,0 +1,356 @@
+name: Pre-release Build (Win / Linux / Android)
+
+on:
+  push:
+    tags:
+      - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag name (e.g. v2.0.0-alpha.2)'
+        required: true
+        default: 'v2.0.0-alpha.2'
+      prerelease:
+        description: 'Mark as GitHub Pre-release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prerelease-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Windows x64 — True single-file standalone .exe (no self-extraction)
+  # ---------------------------------------------------------------------------
+  build-windows:
+    name: Build Windows (Single-File EXE)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/tauri-app/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/tauri-app/src-tauri -> target'
+
+      - name: Install frontend dependencies
+        working-directory: apps/tauri-app
+        run: npm ci
+
+      - name: Build standalone single-file Windows .exe
+        working-directory: apps/tauri-app
+        run: npx tauri build --no-bundle
+
+      - name: Stage Windows artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $exe = "apps/tauri-app/src-tauri/target/release/xiangqi-tauri.exe"
+          if (-not (Test-Path $exe)) { throw "Missing expected binary: $exe" }
+          Copy-Item $exe "release-assets/XiangqiStudio-windows-x64.exe"
+          Get-ChildItem release-assets
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: release-assets/*
+
+  # ---------------------------------------------------------------------------
+  # 2. Linux x64 (Ubuntu 22.04 for broad glibc compatibility)
+  #    Outputs: .AppImage (FUSE virtual mount) + .deb + raw standalone ELF
+  # ---------------------------------------------------------------------------
+  build-linux:
+    name: Build Linux (AppImage / DEB / ELF)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/tauri-app/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/tauri-app/src-tauri -> target'
+
+      - name: Install frontend dependencies
+        working-directory: apps/tauri-app
+        run: npm ci
+
+      - name: Build Linux AppImage, DEB, and native ELF
+        working-directory: apps/tauri-app
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: npx tauri build --bundles deb,appimage
+
+      - name: Stage Linux artifacts
+        run: |
+          mkdir -p release-assets
+          APPIMAGE=$(find apps/tauri-app/src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" | head -n 1)
+          DEB=$(find apps/tauri-app/src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" | head -n 1)
+          ELF="apps/tauri-app/src-tauri/target/release/xiangqi-tauri"
+
+          if [ -n "$APPIMAGE" ]; then
+            cp "$APPIMAGE" release-assets/XiangqiStudio-linux-x64.AppImage
+            chmod +x release-assets/XiangqiStudio-linux-x64.AppImage
+          fi
+          if [ -n "$DEB" ]; then
+            cp "$DEB" release-assets/XiangqiStudio-linux-x64.deb
+          fi
+          if [ -f "$ELF" ]; then
+            cp "$ELF" release-assets/XiangqiStudio-linux-x64
+            chmod +x release-assets/XiangqiStudio-linux-x64
+          fi
+          ls -lh release-assets
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: release-assets/*
+
+  # ---------------------------------------------------------------------------
+  # 3. Android arm64-v8a — Signed APK ready for direct phone installation
+  # ---------------------------------------------------------------------------
+  build-android:
+    name: Build Android (Signed arm64 APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/tauri-app/package-lock.json
+
+      - name: Setup Rust stable + Android aarch64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'apps/tauri-app/src-tauri -> target'
+
+      - name: Configure Android SDK & NDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          NDK_DIR=$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$NDK_DIR" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+            NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=$SDK_DIR NDK_HOME=$NDK_DIR"
+
+      - name: Install frontend dependencies
+        working-directory: apps/tauri-app
+        run: npm ci
+
+      - name: Initialize Tauri Android project & add LAN permissions
+        working-directory: apps/tauri-app
+        run: |
+          npx tauri android init --ci
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          python3 - "$MANIFEST" << 'PY'
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          perms = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.ACCESS_WIFI_STATE",
+              "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+          ]
+          inject = []
+          for p in perms:
+              if p not in text:
+                  inject.append(f'    <uses-permission android:name="{p}" />')
+          if inject:
+              text = text.replace("<application", "\n".join(inject) + "\n    <application", 1)
+              open(path, "w", encoding="utf-8").write(text)
+          PY
+          grep "uses-permission" "$MANIFEST" || true
+
+      - name: Build Android arm64 APK
+        working-directory: apps/tauri-app
+        run: npx tauri android build --apk --target aarch64
+
+      - name: Zipalign and sign Android APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p release-assets
+          RAW_APK=$(find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk" | sort | head -n 1)
+          if [ -z "$RAW_APK" ]; then
+            echo "ERROR: No APK generated!"
+            exit 1
+          fi
+          echo "Found APK: $RAW_APK"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "Signing with repository release keystore secret"
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/release.keystore
+            KS_FILE="/tmp/release.keystore"
+            KS_PASS="$KEYSTORE_PASS"
+            ALIAS="$KEY_ALIAS"
+            K_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+          else
+            echo "No keystore secret configured — generating CI pre-release signing key"
+            KS_FILE="/tmp/prerelease.keystore"
+            KS_PASS="xiangqi-prerelease"
+            ALIAS="xiangqi"
+            K_PASS="xiangqi-prerelease"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storetype PKCS12 \
+              -storepass "$KS_PASS" \
+              -keypass "$K_PASS" \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=Xiangqi Studio Pre-release, OU=Dev, O=XiangqiStudio, L=NA, ST=NA, C=CN"
+          fi
+
+          "$ZIPALIGN" -p -f 4 "$RAW_APK" /tmp/aligned.apk
+          "$APKSIGNER" sign \
+            --ks "$KS_FILE" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$ALIAS" \
+            --key-pass "pass:$K_PASS" \
+            --out release-assets/XiangqiStudio-android-arm64.apk \
+            /tmp/aligned.apk
+          "$APKSIGNER" verify --verbose release-assets/XiangqiStudio-android-arm64.apk
+          ls -lh release-assets
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-assets
+          path: release-assets/*
+
+  # ---------------------------------------------------------------------------
+  # 4. Publish GitHub Pre-release with all platform artifacts + SHA256SUMS
+  # ---------------------------------------------------------------------------
+  publish-release:
+    name: Publish GitHub Pre-release
+    needs: [build-windows, build-linux, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+            IS_PRE="${{ github.event.inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" == *"-"* ]]; then
+              IS_PRE="true"
+            else
+              IS_PRE="false"
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "Xiangqi Studio ${{ steps.meta.outputs.tag }}"
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: artifacts/*
+          body: |
+            ## Xiangqi Studio `${{ steps.meta.outputs.tag }}` (Tauri v2 + React + Rust)
+
+            当前 Pre-release 已开放全部 **实时对战与研习模式**（旧版 NNUE 已彻底下线，新一代 4×RTX 3080 Xiangqi SI 模型训练完成后解锁人机对战）：
+
+            - **面对面双人**：双人专业棋钟（无限 / 5+3 / 10+5 / 20分 + 加秒/超时判负）、桌面平放 180° 对坐模式、悔棋/提和/认输、中文纵线棋谱复盘与 PGN 导出
+            - **局域网实时联机**：纯 Rust 异步 UDP 自动发现 + 手动 `IP:Port` 直连、NDJSON 长连接实时同步、在线悔棋/提和/认输/再来一局协商与快捷短语
+            - **推演复盘**：内置经典残局预设、FEN 导入导出、中文纵线 PGN 棋谱一键复制
+
+            ### 平台安装包说明
+            | 文件 | 适用平台 | 使用方式 |
+            | :--- | :--- | :--- |
+            | `XiangqiStudio-windows-x64.exe` | Windows 10 / 11 (x64) | 绿色真单文件（非自解压），下载直接双击运行 |
+            | `XiangqiStudio-linux-x64.AppImage` | Linux 全发行版 (x64) | `chmod +x` 后直接运行（FUSE 虚拟挂载免安装） |
+            | `XiangqiStudio-linux-x64.deb` | Ubuntu / Debian / Mint | `sudo apt install ./XiangqiStudio-linux-x64.deb`（自动补齐 WebKitGTK） |
+            | `XiangqiStudio-linux-x64` | Linux (glibc ≥ 2.35 + WebKitGTK 4.1) | 裸原生单文件 ELF，`chmod +x` 直接运行 |
+            | `XiangqiStudio-android-arm64.apk` | Android 64 位手机/平板 | 下载后直接安装（首次需允许安装未知来源应用） |

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Xiangqi Studio",
-  "version": "2.0.0-alpha.1",
+  "version": "2.0.0-alpha.2",
   "identifier": "com.chinesechess.xiangqi",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -35,9 +35,6 @@
       "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ],
-    "resources": [
-      "../../../assets/opening_book.txt"
     ]
   }
 }
