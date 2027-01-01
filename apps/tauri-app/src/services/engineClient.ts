@@ -1,48 +1,35 @@
 /**
- * Dual-transport engine bridge:
- *  - Inside Tauri v2 Desktop / Android: invokes Rust `xiangqi-core` + `xiangqi-nnue` directly.
- *  - Remote 4x3080 SI mode: streams `RemoteSiMessage` over WebSocket to `xiangqi-si` server.
- *  - Standalone browser preview: falls back cleanly to `BrowserFallbackSession`.
+ * Unified Tauri v2 + Browser preview bridge for core rules (`xiangqi-core`),
+ * real-time LAN multiplayer (`xiangqi-net`), and future remote 4x3080 SI ping checks.
  */
 
 import {
   BoardSnapshot,
-  EngineRuntimeStatus,
-  EngineTarget,
-  RemoteSiConnectionInfo,
-  SearchInfo,
-  SearchRequest,
-  Wdl,
+  LanEvent,
+  LanMatchInfo,
+  LanStateSnapshot,
+  Side,
+  SidePreference,
+  TimeControl,
 } from '../types/protocol';
-import { BrowserFallbackSession } from './browserFallback';
+import { BrowserBroadcastLan, BrowserFallbackSession } from './browserFallback';
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-class EngineClient {
-  private fallback = new BrowserFallbackSession();
-  private ws: WebSocket | null = null;
-  private activeRemoteReqId: string | null = null;
+class StudioClient {
+  private fallbackSession = new BrowserFallbackSession();
+  private fallbackLan = new BrowserBroadcastLan();
+
+  // --- Core Game Session ---
 
   async getSnapshot(): Promise<BoardSnapshot> {
     if (isTauriRuntime()) {
       const { invoke } = await import('@tauri-apps/api/core');
       return invoke<BoardSnapshot>('get_snapshot');
     }
-    return this.fallback.snapshot();
-  }
-
-  async getEngineStatus(): Promise<EngineRuntimeStatus> {
-    if (isTauriRuntime()) {
-      const { invoke } = await import('@tauri-apps/api/core');
-      return invoke<EngineRuntimeStatus>('get_engine_status');
-    }
-    return {
-      nnueLoaded: false,
-      openingBookEntries: 0,
-      threads: navigator.hardwareConcurrency || 4,
-    };
+    return this.fallbackSession.snapshot();
   }
 
   async newGame(): Promise<BoardSnapshot> {
@@ -50,8 +37,7 @@ class EngineClient {
       const { invoke } = await import('@tauri-apps/api/core');
       return invoke<BoardSnapshot>('new_game');
     }
-    this.fallback.reset();
-    return this.fallback.snapshot();
+    return this.fallbackSession.reset();
   }
 
   async loadFen(fen: string): Promise<BoardSnapshot> {
@@ -59,29 +45,20 @@ class EngineClient {
       const { invoke } = await import('@tauri-apps/api/core');
       return invoke<BoardSnapshot>('load_fen', { fen });
     }
-    return this.fallback.loadFen(fen);
+    return this.fallbackSession.loadFen(fen);
   }
 
   async playMove(
     fromRow: number,
     fromCol: number,
     toRow: number,
-    toCol: number,
-    wdl: Wdl | null = null,
-    scoreCp: number | null = null
+    toCol: number
   ): Promise<BoardSnapshot> {
     if (isTauriRuntime()) {
       const { invoke } = await import('@tauri-apps/api/core');
-      return invoke<BoardSnapshot>('play_move', {
-        fromRow,
-        fromCol,
-        toRow,
-        toCol,
-        wdl,
-        scoreCp,
-      });
+      return invoke<BoardSnapshot>('play_move', { fromRow, fromCol, toRow, toCol });
     }
-    return this.fallback.playMove(fromRow, fromCol, toRow, toCol, wdl, scoreCp);
+    return this.fallbackSession.playMove(fromRow, fromCol, toRow, toCol);
   }
 
   async undoMove(plies: number): Promise<BoardSnapshot> {
@@ -89,148 +66,210 @@ class EngineClient {
       const { invoke } = await import('@tauri-apps/api/core');
       return invoke<BoardSnapshot>('undo_move', { plies });
     }
-    return this.fallback.undo(plies);
+    return this.fallbackSession.undo(plies);
   }
 
-  async cancelSearch(): Promise<void> {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.activeRemoteReqId) {
-      this.ws.send(JSON.stringify({ op: 'stop', requestId: this.activeRemoteReqId }));
-      this.activeRemoteReqId = null;
-    }
+  async resignGame(side: Side, reason?: string): Promise<BoardSnapshot> {
     if (isTauriRuntime()) {
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('cancel_ai_search');
+      return invoke<BoardSnapshot>('resign_game', { side, reason: reason ?? null });
     }
+    return this.fallbackSession.resign(side, reason);
   }
 
-  async pingRemoteSi(url: string): Promise<RemoteSiConnectionInfo> {
-    const t0 = performance.now();
-    return new Promise((resolve) => {
-      try {
-        const ws = new WebSocket(url);
-        const timer = window.setTimeout(() => {
-          ws.close();
-          resolve({
-            url,
-            connected: false,
-            modelName: null,
-            gpuDevices: [],
-            latencyMs: null,
-            error: '连接超时，请确认 4×3080 xiangqi-si 服务已启动',
-          });
-        }, 3500);
-
-        ws.onopen = () => {
-          ws.send(JSON.stringify({ op: 'ping' }));
-        };
-        ws.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(String(ev.data));
-            if (msg.op === 'pong') {
-              window.clearTimeout(timer);
-              ws.close();
-              resolve({
-                url,
-                connected: true,
-                modelName: msg.modelName ?? 'Xiangqi SI',
-                gpuDevices: msg.gpuDevices ?? [],
-                latencyMs: Math.round(performance.now() - t0),
-                error: null,
-              });
-            }
-          } catch {
-            // ignore malformed frames
-          }
-        };
-        ws.onerror = () => {
-          window.clearTimeout(timer);
-          resolve({
-            url,
-            connected: false,
-            modelName: null,
-            gpuDevices: [],
-            latencyMs: null,
-            error: '无法连接远程服务器（请检查地址与防火墙）',
-          });
-        };
-      } catch (e) {
-        resolve({
-          url,
-          connected: false,
-          modelName: null,
-          gpuDevices: [],
-          latencyMs: null,
-          error: e instanceof Error ? e.message : '无效的 WebSocket 地址',
-        });
-      }
-    });
-  }
-
-  async search(
-    request: SearchRequest,
-    target: EngineTarget,
-    remoteUrl: string,
-    onInfo: (info: SearchInfo) => void
-  ): Promise<SearchInfo> {
-    if (target === 'remoteSi') {
-      return this.searchRemoteSi(remoteUrl, request, onInfo);
-    }
-
+  async agreeDraw(reason?: string): Promise<BoardSnapshot> {
     if (isTauriRuntime()) {
       const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<BoardSnapshot>('agree_draw', { reason: reason ?? null });
+    }
+    return this.fallbackSession.agreeDraw(reason);
+  }
+
+  async timeoutLoss(side: Side): Promise<BoardSnapshot> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<BoardSnapshot>('timeout_loss', { side });
+    }
+    return this.fallbackSession.timeoutLoss(side);
+  }
+
+  async exportPgn(redName: string, blackName: string, event: string): Promise<string> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<string>('export_pgn', { redName, blackName, event });
+    }
+    return this.fallbackSession.exportPgn(redName, blackName, event);
+  }
+
+  // --- Real-Time LAN Multiplayer ---
+
+  async lanStart(nickname: string): Promise<LanStateSnapshot> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<LanStateSnapshot>('lan_start', { nickname });
+    }
+    return this.fallbackLan.start(nickname);
+  }
+
+  async lanStop(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_stop');
+      return;
+    }
+    this.fallbackLan.stop();
+  }
+
+  async lanGetState(): Promise<LanStateSnapshot> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<LanStateSnapshot>('lan_get_state');
+    }
+    return this.fallbackLan.state();
+  }
+
+  async lanRefresh(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_refresh');
+      return;
+    }
+    this.fallbackLan.refresh();
+  }
+
+  async lanSendInvite(
+    ip: string,
+    port: number,
+    inviterSide: SidePreference,
+    timeControl: TimeControl
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_send_invite', { ip, port, inviterSide, timeControl });
+      return;
+    }
+    this.fallbackLan.sendInvite(ip, port, inviterSide, timeControl);
+  }
+
+  async lanCancelInvite(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_cancel_invite');
+      return;
+    }
+    this.fallbackLan.cancelInvite();
+  }
+
+  async lanRespondInvite(accept: boolean): Promise<LanMatchInfo | null> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<LanMatchInfo | null>('lan_respond_invite', { accept });
+    }
+    return this.fallbackLan.respondInvite(accept);
+  }
+
+  async lanSendMove(
+    fromRow: number,
+    fromCol: number,
+    toRow: number,
+    toCol: number,
+    ply: number,
+    remainingMs: number | null
+  ): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_send_move', { fromRow, fromCol, toRow, toCol, ply, remainingMs });
+      return;
+    }
+    this.fallbackLan.sendMove(fromRow, fromCol, toRow, toCol, ply, remainingMs);
+  }
+
+  async lanRequestUndo(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_request_undo');
+      return;
+    }
+    this.fallbackLan.requestUndo();
+  }
+
+  async lanRespondUndo(accepted: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_respond_undo', { accepted });
+      return;
+    }
+    this.fallbackLan.respondUndo(accepted);
+  }
+
+  async lanOfferDraw(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_offer_draw');
+      return;
+    }
+    this.fallbackLan.offerDraw();
+  }
+
+  async lanRespondDraw(accepted: boolean): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_respond_draw', { accepted });
+      return;
+    }
+    this.fallbackLan.respondDraw(accepted);
+  }
+
+  async lanResign(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_resign');
+      return;
+    }
+    this.fallbackLan.resign();
+  }
+
+  async lanRequestRematch(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_request_rematch');
+      return;
+    }
+    this.fallbackLan.requestRematch();
+  }
+
+  async lanRespondRematch(accepted: boolean): Promise<Side | null> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      return invoke<Side | null>('lan_respond_rematch', { accepted });
+    }
+    return this.fallbackLan.respondRematch(accepted);
+  }
+
+  async lanSendChat(text: string): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_send_chat', { text });
+      return;
+    }
+    this.fallbackLan.sendChat(text);
+  }
+
+  async lanLeaveMatch(): Promise<void> {
+    if (isTauriRuntime()) {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('lan_leave_match');
+      return;
+    }
+    this.fallbackLan.leaveMatch();
+  }
+
+  async subscribeLanEvents(handler: (ev: LanEvent) => void): Promise<() => void> {
+    if (isTauriRuntime()) {
       const { listen } = await import('@tauri-apps/api/event');
-      const unlisten = await listen<SearchInfo>('search:info', (event) => {
-        onInfo(event.payload);
-      });
-      try {
-        return await invoke<SearchInfo>('start_ai_search', { request });
-      } finally {
-        unlisten();
-      }
+      return listen<LanEvent>('lan:event', (event) => handler(event.payload));
     }
-
-    return this.fallback.search(request, onInfo);
-  }
-
-  private searchRemoteSi(
-    url: string,
-    request: SearchRequest,
-    onInfo: (info: SearchInfo) => void
-  ): Promise<SearchInfo> {
-    return new Promise((resolve, reject) => {
-      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      this.activeRemoteReqId = requestId;
-      const ws = new WebSocket(url);
-      this.ws = ws;
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ op: 'analyze', requestId, request }));
-      };
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data));
-          if (msg.op === 'searchUpdate' && msg.requestId === requestId) {
-            const info = msg.info as SearchInfo;
-            onInfo(info);
-            if (info.isFinal) {
-              this.activeRemoteReqId = null;
-              ws.close();
-              resolve(info);
-            }
-          } else if (msg.op === 'error') {
-            this.activeRemoteReqId = null;
-            ws.close();
-            reject(new Error(msg.message || '远程 SI 引擎错误'));
-          }
-        } catch (err) {
-          reject(err);
-        }
-      };
-      ws.onerror = () => {
-        this.activeRemoteReqId = null;
-        reject(new Error('远程 4×3080 SI WebSocket 连接断开'));
-      };
-    });
+    return this.fallbackLan.subscribe(handler);
   }
 
   async subscribeMenuActions(handler: (action: string) => void): Promise<() => void> {
@@ -240,4 +279,4 @@ class EngineClient {
   }
 }
 
-export const engineClient = new EngineClient();
+export const studioClient = new StudioClient();

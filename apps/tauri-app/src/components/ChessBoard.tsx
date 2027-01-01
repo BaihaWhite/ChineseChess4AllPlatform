@@ -9,9 +9,8 @@ interface ChessBoardProps {
   inCheck: boolean;
   lastMove: MoveDto | null;
   legalMoves: MoveDto[];
-  pvMove: MoveDto | null;
   showCoordinates: boolean;
-  showPvArrow: boolean;
+  faceToFacePieces: boolean;
   checkBannerKey: number;
   onSelectPiece?: () => void;
   onMove: (fromRow: number, fromCol: number, toRow: number, toCol: number) => void;
@@ -121,9 +120,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   inCheck,
   lastMove,
   legalMoves,
-  pvMove,
   showCoordinates,
-  showPvArrow,
+  faceToFacePieces,
   checkBannerKey,
   onSelectPiece,
   onMove,
@@ -495,38 +493,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             );
           })()}
 
-          {/* Live AI Principal Variation suggestion arrow */}
-          {showPvArrow && pvMove && (() => {
-            const fromV = toVisual(pvMove.fromRow, pvMove.fromCol);
-            const toV = toVisual(pvMove.toRow, pvMove.toCol);
-            const x1 = cx(fromV.vc);
-            const y1 = cy(fromV.vr);
-            const x2 = cx(toV.vc);
-            const y2 = cy(toV.vr);
-            const dx = x2 - x1;
-            const dy = y2 - y1;
-            const len = Math.hypot(dx, dy);
-            if (len < 1) return null;
-            const sx = x1 + (dx / len) * 24;
-            const sy = y1 + (dy / len) * 24;
-            const ex = x2 - (dx / len) * 26;
-            const ey = y2 - (dy / len) * 26;
-            return (
-              <line
-                x1={sx}
-                y1={sy}
-                x2={ex}
-                y2={ey}
-                stroke="#1d8f72"
-                strokeWidth={7.5}
-                strokeLinecap="round"
-                opacity={0.62}
-                markerEnd="url(#pvArrowHead)"
-                pointerEvents="none"
-              />
-            );
-          })()}
-
           {/* Checked king danger pulse */}
           {checkedKingPos && (() => {
             const kv = toVisual(checkedKingPos.row, checkedKingPos.col);
@@ -561,6 +527,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               const py = cy(vr);
               const strokeColor =
                 piece.side === 'red' ? 'var(--piece-red)' : 'var(--piece-black)';
+              const topSide: Side = flipped ? 'red' : 'black';
+              const rotate180 = faceToFacePieces && piece.side === topSide;
 
               return (
                 <g
@@ -599,6 +567,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     fontWeight={700}
                     textAnchor="middle"
                     dominantBaseline="central"
+                    transform={rotate180 ? 'rotate(180)' : undefined}
                   >
                     {PIECE_GLYPHS[piece.side][piece.pieceType]}
                   </text>
@@ -638,6 +607,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             if (!piece) return null;
             const strokeColor =
               piece.side === 'red' ? 'var(--piece-red)' : 'var(--piece-black)';
+            const topSide: Side = flipped ? 'red' : 'black';
+            const rotate180 = faceToFacePieces && piece.side === topSide;
             return (
               <g
                 className="piece-node dragging"
@@ -666,6 +637,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   fontWeight={700}
                   textAnchor="middle"
                   dominantBaseline="central"
+                  transform={rotate180 ? 'rotate(180)' : undefined}
                 >
                   {PIECE_GLYPHS[piece.side][piece.pieceType]}
                 </text>

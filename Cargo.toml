@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/xiangqi-protocol",
     "crates/xiangqi-core",
-    "crates/xiangqi-nnue",
+    "crates/xiangqi-net",
     "crates/xiangqi-si",
     "crates/xiangqi-datagen",
 ]
@@ -12,23 +12,25 @@ members = [
 default-members = [
     "crates/xiangqi-protocol",
     "crates/xiangqi-core",
-    "crates/xiangqi-nnue",
+    "crates/xiangqi-net",
     "crates/xiangqi-datagen",
 ]
 # Tauri app builds independently (desktop & Android NDK) and only depends on
-# portable crates (`xiangqi-core`, `xiangqi-protocol`, `xiangqi-nnue`).
+# portable crates (`xiangqi-core`, `xiangqi-protocol`, `xiangqi-net`).
 exclude = [
     "apps/tauri-app/src-tauri",
 ]
 
 [workspace.package]
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 edition = "2021"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 rand = "0.8"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
 
 [profile.release]
 opt-level = 3

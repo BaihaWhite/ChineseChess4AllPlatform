@@ -1,4 +1,5 @@
 export type Side = 'red' | 'black';
+export type SidePreference = 'red' | 'black' | 'random';
 
 export type PieceType =
   | 'king'
@@ -22,41 +23,24 @@ export interface MoveDto {
   iccs: string;
 }
 
-export interface Wdl {
-  redWin: number;
-  draw: number;
-  blackWin: number;
+export interface TimeControl {
+  initialSecs: number;
+  incrementSecs: number;
 }
 
-export type EngineKind = 'localNnue' | 'remoteSi' | 'openingBook' | 'ucciExternal';
-
-export interface MultiPvLine {
-  multipv: number;
-  scoreCp: number | null;
-  mateIn: number | null;
-  wdl: Wdl;
-  pv: string[];
-  pvChinese: string[];
+export interface TimePreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  control: TimeControl;
 }
 
-export interface SearchInfo {
-  depth: number;
-  seldepth: number;
-  nodes: number;
-  nps: number;
-  timeMs: number;
-  scoreCp: number | null;
-  mateIn: number | null;
-  wdl: Wdl;
-  bestMove: MoveDto | null;
-  pv: string[];
-  pvChinese: string[];
-  multipvLines: MultiPvLine[];
-  egtbHit: boolean;
-  engineKind: EngineKind;
-  modelName: string | null;
-  isFinal: boolean;
-}
+export const TIME_PRESETS: TimePreset[] = [
+  { id: 'unlimited', label: '不限时间', shortLabel: '无限', control: { initialSecs: 0, incrementSecs: 0 } },
+  { id: 'blitz5', label: '快棋 5分+3秒', shortLabel: '5+3', control: { initialSecs: 300, incrementSecs: 3 } },
+  { id: 'rapid10', label: '包干 10分+5秒', shortLabel: '10+5', control: { initialSecs: 600, incrementSecs: 5 } },
+  { id: 'classic20', label: '慢棋 20分', shortLabel: '20分', control: { initialSecs: 1200, incrementSecs: 0 } },
+];
 
 export type GameStatus =
   | { type: 'ongoing' }
@@ -71,7 +55,7 @@ export interface MoveHistoryEntry {
   chinese: string;
   captured: PieceDto | null;
   fenAfter: string;
-  wdl: Wdl | null;
+  wdl: { redWin: number; draw: number; blackWin: number } | null;
   scoreCp: number | null;
 }
 
@@ -89,85 +73,128 @@ export interface BoardSnapshot {
   canUndo: boolean;
 }
 
-export interface SearchRequest {
-  fen: string;
-  historyHashes: number[];
-  depth: number;
-  timeMs: number;
-  multipv: number;
-  useBook: boolean;
-  randomMoveChance: number;
-  bookRandomChance: number;
-  threads: number | null;
+export interface LanPeer {
+  peerId: string;
+  name: string;
+  ip: string;
+  tcpPort: number;
+  lastSeenMs: number;
+  inMatch: boolean;
 }
 
-export interface EngineRuntimeStatus {
-  nnueLoaded: boolean;
-  openingBookEntries: number;
-  threads: number;
+export interface LanInvite {
+  inviteId: string;
+  fromPeerId: string;
+  fromName: string;
+  fromIp: string;
+  fromPort: number;
+  inviterSide: SidePreference;
+  timeControl: TimeControl;
 }
 
-export type GameMode = 'vsAi' | 'vsHuman' | 'analysis';
+export interface LanMatchInfo {
+  matchId: string;
+  opponentName: string;
+  opponentIp: string;
+  mySide: Side;
+  timeControl: TimeControl;
+}
+
+export interface LanStateSnapshot {
+  running: boolean;
+  peerId: string;
+  nickname: string;
+  localIp: string;
+  tcpPort: number;
+  peers: LanPeer[];
+  activeMatch: LanMatchInfo | null;
+  pendingOutgoingTo: string | null;
+  pendingIncoming: LanInvite | null;
+}
+
+export type LanEvent =
+  | { event: 'peersUpdated'; peers: LanPeer[] }
+  | { event: 'inviteReceived'; invite: LanInvite }
+  | { event: 'inviteRejected'; byName: string; reason: string }
+  | { event: 'matchStarted'; matchInfo: LanMatchInfo }
+  | {
+      event: 'opponentMove';
+      fromRow: number;
+      fromCol: number;
+      toRow: number;
+      toCol: number;
+      ply: number;
+      remainingMs: number | null;
+    }
+  | { event: 'undoRequested'; byName: string }
+  | { event: 'undoResolved'; accepted: boolean }
+  | { event: 'drawOffered'; byName: string }
+  | { event: 'drawResolved'; accepted: boolean }
+  | { event: 'opponentResigned'; byName: string }
+  | { event: 'rematchRequested'; byName: string }
+  | { event: 'rematchResolved'; accepted: boolean; newMySide: Side | null }
+  | { event: 'chatReceived'; fromName: string; text: string; timestampMs: number }
+  | { event: 'peerDisconnected'; reason: string }
+  | { event: 'error'; message: string };
+
+export interface ChatMessage {
+  id: string;
+  fromName: string;
+  isMine: boolean;
+  text: string;
+  timestampMs: number;
+}
+
+export type GameMode = 'vsHuman' | 'lan' | 'study';
 export type ThemeMode = 'system' | 'light' | 'dark';
-export type EngineTarget = 'local' | 'remoteSi';
 
-export interface DifficultyConfig {
-  id: 'beginner' | 'intermediate' | 'advanced' | 'master';
-  label: string;
+export interface StudyPreset {
+  id: string;
+  title: string;
   subtitle: string;
-  depth: number;
-  timeMs: number;
-  bookRandomChance: number;
-  randomMoveChance: number;
+  fen: string;
 }
 
-export const DIFFICULTIES: DifficultyConfig[] = [
+export const STUDY_PRESETS: StudyPreset[] = [
   {
-    id: 'beginner',
-    label: '初窥',
-    subtitle: '轻松入门',
-    depth: 3,
-    timeMs: 800,
-    bookRandomChance: 0.3,
-    randomMoveChance: 0.08,
+    id: 'standard',
+    title: '标准开局',
+    subtitle: '红方先行 · 完整 32 子',
+    fen: 'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1',
   },
   {
-    id: 'intermediate',
-    label: '娴熟',
-    subtitle: '均衡对弈',
-    depth: 6,
-    timeMs: 2200,
-    bookRandomChance: 0.1,
-    randomMoveChance: 0,
+    id: 'horse_cannon',
+    title: '马后炮杀局',
+    subtitle: '经典基础杀法练习',
+    fen: '4k4/9/4N4/9/9/9/9/4C4/9/4K4 w - - 0 1',
   },
   {
-    id: 'advanced',
-    label: '凌云',
-    subtitle: '深度算路',
-    depth: 9,
-    timeMs: 6000,
-    bookRandomChance: 0,
-    randomMoveChance: 0,
+    id: 'iron_bolt',
+    title: '铁门栓杀法',
+    subtitle: '中炮镇中 + 车炮破城',
+    fen: '3ak4/4a4/9/9/9/9/3R5/4C4/9/4K4 w - - 0 1',
   },
   {
-    id: 'master',
-    label: '国手',
-    subtitle: '全力以赴',
-    depth: 16,
-    timeMs: 15000,
-    bookRandomChance: 0,
-    randomMoveChance: 0,
+    id: 'chariot_vs_advisors',
+    title: '单车破双士',
+    subtitle: '实用必胜残局基本功',
+    fen: '3ak4/4a4/9/9/9/9/9/9/2R6/4K4 w - - 0 1',
+  },
+  {
+    id: 'double_chariot',
+    title: '双车错杀',
+    subtitle: '双车交替将军入局',
+    fen: '4k4/4a4/3a5/9/9/9/9/1R7/2R6/4K4 w - - 0 1',
   },
 ];
 
-export interface RemoteSiConnectionInfo {
-  url: string;
-  connected: boolean;
-  modelName: string | null;
-  gpuDevices: string[];
-  latencyMs: number | null;
-  error: string | null;
-}
+export const QUICK_CHAT_PHRASES = [
+  '请指教！',
+  '好棋！',
+  '稍等一下',
+  '承让了',
+  '再来一局？',
+];
 
 export const PIECE_GLYPHS: Record<Side, Record<PieceType, string>> = {
   red: {

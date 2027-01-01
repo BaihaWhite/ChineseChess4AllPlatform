@@ -1,8 +1,25 @@
 # ChineseChess4AllPlatform — Xiangqi Studio & Xiangqi SI
 
-> **分支**：`tauri-react-transformer`（v1 Compose Multiplatform 旧版已归档在 `rust` 分支与 `v1.1-compose-nnue` 标签）
+> **分支**：`tauri-react-transformer`（v1 Compose Multiplatform + 旧 NNUE 已归档在 `rust` 分支与 `v1.1-compose-nnue` 标签）
 
-跨平台现代中国象棋应用与超级智能研究平台：**Tauri v2 + React + TypeScript + Tailwind CSS** 全平台轻量化原生前端，底层由 **Rust Cargo Workspace** 统一驱动棋规内核、端侧 NNUE 离线引擎与面向 4×RTX 3080 的 **Xiangqi SI** 超级智能训练/推理后端。
+跨平台现代中国象棋应用与超级智能研究平台：**Tauri v2 + React 19 + TypeScript + Tailwind CSS v4** 全平台轻量化原生前端，底层由 **Rust Cargo Workspace** 驱动统一棋规内核、全异步局域网实时联机，并预留面向 **4×RTX 3080** 的 **Xiangqi SI** 超级智能训练/推理后端。
+
+---
+
+## 当前解锁功能
+
+- **面对面双人对战（已解锁）**：
+  - 双人专业棋钟（无限 / `5+3` 快棋 / `10+5` 包干 / `20分` 慢棋，支持加秒、暂停与超时判负）
+  - **桌面平放对坐模式**：开启后上方棋子文字自动旋转 180°，方便两人平放平板/手机正向读子
+  - 完整中文纵线记谱（`炮二平五`）、步进复盘、悔棋、协议和棋、认输、FEN/PGN 一键复制导出
+- **局域网实时联机（已完整重构解锁）**：
+  - 纯 Rust `tokio` 异步驱动（`crates/xiangqi-net`），告别旧版轮询与主线程阻塞
+  - **UDP 自动广播发现 + 手动 `IP:Port` 直连**（校园网/手机热点禁广播照样秒连）
+  - 单条全双工 NDJSON 长连接 TCP 承载：发起挑战（执红/执黑/随机 + 棋钟规则）→ 接受/婉拒 → 毫秒级落子同步 → 在线协商悔棋/提和/认输/交换先后手再来一局 → 快捷礼貌短语 → 心跳与掉线提醒
+- **推演复盘与经典残局（已解锁）**：
+  - 自由双边推演、内置经典残局预设（马后炮、铁门栓、单车破双士、双车错等）、FEN 导入导出与中文 PGN 导出
+- **人机对战（锁定 · Xiangqi SI 训练中）**：
+  - 已彻底清理旧版失败 NNUE，等待 4×RTX 3080 训练出新一代 `Xiangqi SI` 模型后无缝接入
 
 ---
 
@@ -12,74 +29,41 @@
 ChineseChess4AllPlatform/
 ├── Cargo.toml                   # Cargo Workspace（default-members 隔离 GPU/TensorRT 依赖）
 ├── assets/
-│   └── opening_book.txt         # 全平台共享开局库（与 xiangqi-core 哈希完全兼容）
+│   └── opening_book.txt         # 共享开局库（与 xiangqi-core 哈希完全兼容）
 ├── crates/
-│   ├── xiangqi-protocol/        # 统一跨端协议契约（BoardSnapshot / SearchInfo / WDL / PV / WS）
-│   ├── xiangqi-core/            # u128 位棋盘、行列查表着法生成、中文纵线记谱、长将长捉裁判、开局库
-│   ├── xiangqi-nnue/            # 端侧纯 CPU Alpha-Beta + HalfKP NNUE 引擎（零重依赖，桌面/手机离线秒下）
+│   ├── xiangqi-protocol/        # 统一跨端协议契约（Board/Clock/LAN/Future SI）
+│   ├── xiangqi-core/            # u128 位棋盘、行列查表、中文纵线记谱、PGN、长将长捉裁判、开局库
+│   ├── xiangqi-net/             # 跨平台异步局域网联机引擎（UDP 发现 + NDJSON 长连接 TCP）
 │   ├── xiangqi-si/              # GPU 超级智能引擎（MCTS + ort/TensorRT，独立构建，绝不污染移动端）
-│   └── xiangqi-datagen/         # Perft 性能压测与 Pikafish MultiPV 数据蒸馏工具
+│   └── xiangqi-datagen/         # Perft 性能压测与阶段一 Pikafish MultiPV 数据蒸馏工具
 ├── apps/
 │   └── tauri-app/               # Tauri v2 + React 19 + TS + Tailwind v4 全平台前端
-│       ├── src-tauri/           # Rust 宿主（仅依赖 core/protocol/nnue，远程 WS 直连 xiangqi-si）
-│       └── src/                 # 宣纸浅色 / 墨韵深色双主题、高质感 SVG 棋盘、WDL 评估条、中文复盘
 ├── training/
 │   ├── configs/                 # ResNet+GP (20M) / 90-Token 2D Transformer (25M) 热插拔配置
-│   ├── models/xiangqi_net.py    # 统一 (B, C, 10, 9) -> (Policy 90x90, WDL 3, Aux) 契约
-│   └── legacy_nnue/             # v1 HalfKP NNUE 训练脚本归档
+│   └── models/xiangqi_net.py    # 统一 (B, C, 10, 9) -> (Policy 90x90, WDL 3, Aux) 契约
 └── docs/
     └── architecture-si.md       # 完整后端架构与工程规范报告
 ```
 
 ---
 
-## 快速开发与构建
-
-### 1. Rust 内核测试 & Perft 压测
+## 快速开发与测试
 
 ```bash
-# 运行全部便携 crate 单元测试（Perft、FEN、中文纵线记谱、长将裁判、NNUE 流式搜索）
+# 1. Rust 内核 + 局域网双节点端到端集成测试
 cargo test
-
-# Perft 速度基准测试（Release 模式）
+cargo check -p xiangqi-si
 cargo run --release -p xiangqi-datagen -- 4
 
-# 单独校验 GPU 超级智能 crate（不影响默认/移动端构建）
-cargo check -p xiangqi-si
-```
-
-### 2. 前端开发与预览（React + Vite）
-
-```bash
+# 2. React 前端开发预览（支持同浏览器开两个标签页体验实时多端联机！）
 cd apps/tauri-app
 npm install
-
-# 纯浏览器热重载开发预览（自带轻量 JS 回退内核，随时调 UI）
 npm run dev
-
-# 生产类型检查与打包
 npm run build
-```
 
-### 3. Tauri v2 原生桌面 / Android 打包
-
-```bash
+# 3. Tauri v2 原生桌面 / Android 打包
 cd apps/tauri-app
-
-# 桌面端原生运行（Linux 需先安装 libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev）
 npm run tauri dev
 npm run tauri build
-
-# Android 原生构建（仅编译便携纯 Rust crate，自动隔离 xiangqi-si GPU 依赖）
-npm run tauri android init
-npm run tauri android dev
+npm run tauri android init && npm run tauri android dev
 ```
-
----
-
-## 核心特性
-
-- **双引擎无感切换**：本地端侧自带 `xiangqi-nnue`（纯 CPU 离线畅玩）；在前端“引擎设置”中填入 WebSocket 地址即可一键接入 4×RTX 3080 的 `xiangqi-si` 满血引擎。
-- **现代新中式双主题**：宣纸红木浅色 / 墨韵鎏金深色（跟随系统自动切换），桌面自适应双栏布局与移动端底部原生工具栏。
-- **高质感 SVG 棋盘**：双线外框、楚河汉界、14 处炮兵星花、立体木质棋子、点击与拖拽双模式走子、实时主变招（PV）箭头与将军脉冲动效。
-- **专业复盘体验**：实时红/和/黑 WDL 三态胜率条、中文纵线记谱（`炮二平五`）、键盘方向键步进复盘、FEN 一键导入导出、Web Audio 零依赖木质音效。

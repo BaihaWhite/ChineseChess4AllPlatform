@@ -1,7 +1,7 @@
-//! Shared cross-platform protocol types for Chinese Chess (Xiangqi).
+//! Shared cross-platform protocol types for Xiangqi Studio.
 //!
-//! Used by `xiangqi-core`, `xiangqi-nnue`, `xiangqi-si` (4x3080 GPU server),
-//! and `apps/tauri-app` (Tauri v2 IPC & WebSocket transport).
+//! Used by `xiangqi-core`, `xiangqi-net` (LAN multiplayer), `xiangqi-si` (future 4x3080 GPU SI),
+//! and `apps/tauri-app` (Tauri v2 IPC & frontend UI).
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,14 @@ impl Side {
             Side::Black => 1,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidePreference {
+    Red,
+    Black,
+    Random,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,8 +93,27 @@ pub struct MoveDto {
     pub iccs: String,
 }
 
-/// Three-outcome Win/Draw/Loss probability always normalized from **Red's perspective**
-/// (`red_win + draw + black_win ≈ 1.0`), so UI win-rate bars stay visually stable across plies.
+/// Time control configuration shared by local Pass-and-Play PvP and LAN matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeControl {
+    /// Initial time per side in seconds (`0` means unlimited / no clock).
+    pub initial_secs: u32,
+    /// Increment added after each move in seconds.
+    pub increment_secs: u32,
+}
+
+impl Default for TimeControl {
+    fn default() -> Self {
+        Self {
+            initial_secs: 600,
+            increment_secs: 5,
+        }
+    }
+}
+
+/// Three-outcome Win/Draw/Loss probability normalized from **Red's perspective**
+/// (used by future Xiangqi SI analysis & replay telemetry).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Wdl {
@@ -101,58 +128,11 @@ impl Wdl {
         draw: 0.30,
         black_win: 0.35,
     };
-
-    /// Convert a centipawn score (from `side_to_move` perspective) into a calibrated WDL triplet
-    /// from Red's perspective.
-    pub fn from_cp_for_side(cp: i32, side_to_move: Side) -> Self {
-        let red_cp = match side_to_move {
-            Side::Red => cp as f32,
-            Side::Black => -(cp as f32),
-        };
-        // Smooth logistic mapping tuned for Xiangqi draw rates.
-        let win_prob = 1.0 / (1.0 + (-red_cp / 260.0).exp());
-        let decisiveness = (red_cp.abs() / 420.0).tanh();
-        let draw = (0.36 * (1.0 - decisiveness)).clamp(0.02, 0.45);
-        let remaining = 1.0 - draw;
-        let red_win = (remaining * win_prob).clamp(0.0, 1.0);
-        let black_win = (remaining * (1.0 - win_prob)).clamp(0.0, 1.0);
-        Self {
-            red_win,
-            draw,
-            black_win,
-        }
-    }
-
-    pub fn from_mate_for_side(mate_in: i32, side_to_move: Side) -> Self {
-        let red_winning = match side_to_move {
-            Side::Red => mate_in > 0,
-            Side::Black => mate_in < 0,
-        };
-        if red_winning {
-            Self {
-                red_win: 0.995,
-                draw: 0.004,
-                black_win: 0.001,
-            }
-        } else {
-            Self {
-                red_win: 0.001,
-                draw: 0.004,
-                black_win: 0.995,
-            }
-        }
-    }
-
-    /// Red expected score in `[0.0, 1.0]` (`red_win + 0.5 * draw`).
-    pub fn red_expectation(&self) -> f32 {
-        (self.red_win + 0.5 * self.draw).clamp(0.0, 1.0)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EngineKind {
-    LocalNnue,
     RemoteSi,
     OpeningBook,
     UcciExternal,
@@ -162,18 +142,13 @@ pub enum EngineKind {
 #[serde(rename_all = "camelCase")]
 pub struct MultiPvLine {
     pub multipv: u8,
-    /// Score in centipawns from **Red's perspective** (positive favors Red).
     pub score_cp: Option<i32>,
-    /// Positive = Red mates in N plies, Negative = Black mates in N plies.
     pub mate_in: Option<i32>,
     pub wdl: Wdl,
-    /// Principal variation in ICCS notation.
     pub pv: Vec<String>,
-    /// Principal variation in standard Chinese algebraic notation (e.g. `炮二平五`).
     pub pv_chinese: Vec<String>,
 }
 
-/// Real-time or final engine search telemetry streamed to frontends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchInfo {
@@ -182,20 +157,13 @@ pub struct SearchInfo {
     pub nodes: u64,
     pub nps: u64,
     pub time_ms: u64,
-    /// Score in centipawns from **Red's perspective**.
     pub score_cp: Option<i32>,
-    /// Positive = Red mates in N plies, Negative = Black mates in N plies.
     pub mate_in: Option<i32>,
     pub wdl: Wdl,
-    /// Best move in ICCS if available.
     pub best_move: Option<MoveDto>,
-    /// Principal variation in ICCS notation.
     pub pv: Vec<String>,
-    /// Principal variation in Chinese notation.
     pub pv_chinese: Vec<String>,
-    /// Multi-PV candidate lines.
     pub multipv_lines: Vec<MultiPvLine>,
-    /// Whether an endgame tablebase (EGTB) probe resolved the node.
     pub egtb_hit: bool,
     pub engine_kind: EngineKind,
     pub model_name: Option<String>,
@@ -241,16 +209,6 @@ pub struct BoardSnapshot {
     pub can_undo: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DifficultyPreset {
-    Beginner,
-    Intermediate,
-    Advanced,
-    Master,
-    Grandmaster,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchRequest {
@@ -260,12 +218,121 @@ pub struct SearchRequest {
     pub time_ms: u64,
     pub multipv: u8,
     pub use_book: bool,
-    pub random_move_chance: f32,
-    pub book_random_chance: f32,
     pub threads: Option<usize>,
 }
 
-/// WebSocket protocol between Tauri/Web frontends and a remote `xiangqi-si` 4x3080 GPU server.
+// ---------------------------------------------------------------------------
+// LAN Multiplayer Protocol (Discovery + Framed TCP Match Session)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanPeer {
+    pub peer_id: String,
+    pub name: String,
+    pub ip: String,
+    pub tcp_port: u16,
+    pub last_seen_ms: u64,
+    pub in_match: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanInvite {
+    pub invite_id: String,
+    pub from_peer_id: String,
+    pub from_name: String,
+    pub from_ip: String,
+    pub from_port: u16,
+    pub inviter_side: SidePreference,
+    pub time_control: TimeControl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanMatchInfo {
+    pub match_id: String,
+    pub opponent_name: String,
+    pub opponent_ip: String,
+    pub my_side: Side,
+    pub time_control: TimeControl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanStateSnapshot {
+    pub running: bool,
+    pub peer_id: String,
+    pub nickname: String,
+    pub local_ip: String,
+    pub tcp_port: u16,
+    pub peers: Vec<LanPeer>,
+    pub active_match: Option<LanMatchInfo>,
+    pub pending_outgoing_to: Option<String>,
+    pub pending_incoming: Option<LanInvite>,
+}
+
+/// Real-time events pushed from `xiangqi-net` -> Tauri -> React frontend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum LanEvent {
+    PeersUpdated {
+        peers: Vec<LanPeer>,
+    },
+    InviteReceived {
+        invite: LanInvite,
+    },
+    InviteRejected {
+        by_name: String,
+        reason: String,
+    },
+    MatchStarted {
+        match_info: LanMatchInfo,
+    },
+    OpponentMove {
+        from_row: u8,
+        from_col: u8,
+        to_row: u8,
+        to_col: u8,
+        ply: usize,
+        remaining_ms: Option<u64>,
+    },
+    UndoRequested {
+        by_name: String,
+    },
+    UndoResolved {
+        accepted: bool,
+    },
+    DrawOffered {
+        by_name: String,
+    },
+    DrawResolved {
+        accepted: bool,
+    },
+    OpponentResigned {
+        by_name: String,
+    },
+    RematchRequested {
+        by_name: String,
+    },
+    RematchResolved {
+        accepted: bool,
+        new_my_side: Option<Side>,
+    },
+    ChatReceived {
+        from_name: String,
+        text: String,
+        timestamp_ms: u64,
+    },
+    PeerDisconnected {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// WebSocket protocol for future remote 4x3080 `xiangqi-si` GPU server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum RemoteSiMessage {

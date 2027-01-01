@@ -391,6 +391,76 @@ impl GameSession {
         self.applied.iter().map(|a| a.entry.clone()).collect()
     }
 
+    pub fn resign(&mut self, side: Side, custom_reason: Option<String>) {
+        if self.status != GameStatus::Ongoing {
+            return;
+        }
+        let reason = custom_reason.unwrap_or_else(|| match side {
+            Side::Red => "红方认输".into(),
+            Side::Black => "黑方认输".into(),
+        });
+        self.status = match side {
+            Side::Red => GameStatus::BlackWin { reason },
+            Side::Black => GameStatus::RedWin { reason },
+        };
+    }
+
+    pub fn agree_draw(&mut self, custom_reason: Option<String>) {
+        if self.status != GameStatus::Ongoing {
+            return;
+        }
+        self.status = GameStatus::Draw {
+            reason: custom_reason.unwrap_or_else(|| "双方协议和棋".into()),
+        };
+    }
+
+    pub fn timeout_loss(&mut self, side: Side) {
+        if self.status != GameStatus::Ongoing {
+            return;
+        }
+        self.status = match side {
+            Side::Red => GameStatus::BlackWin {
+                reason: "红方超时判负".into(),
+            },
+            Side::Black => GameStatus::RedWin {
+                reason: "黑方超时判负".into(),
+            },
+        };
+    }
+
+    /// Export move history in clean Chinese Xiangqi PGN text format.
+    pub fn to_pgn(&self, red_name: &str, black_name: &str, event: &str) -> String {
+        let result_tag = match &self.status {
+            GameStatus::RedWin { .. } => "1-0",
+            GameStatus::BlackWin { .. } => "0-1",
+            GameStatus::Draw { .. } => "1/2-1/2",
+            GameStatus::Ongoing => "*",
+        };
+        let mut out = String::new();
+        out.push_str(&format!("[Game \"Chinese Chess\"]\n"));
+        out.push_str(&format!("[Event \"{}\"]\n", event));
+        out.push_str(&format!("[Red \"{}\"]\n", red_name));
+        out.push_str(&format!("[Black \"{}\"]\n", black_name));
+        if self.initial_fen != crate::position::INITIAL_FEN {
+            out.push_str(&format!("[FEN \"{}\"]\n", self.initial_fen));
+        }
+        out.push_str(&format!("[Result \"{}\"]\n\n", result_tag));
+
+        for (idx, item) in self.applied.iter().enumerate() {
+            if idx % 2 == 0 {
+                out.push_str(&format!("{}. {} ", idx / 2 + 1, item.entry.chinese));
+            } else {
+                out.push_str(&format!("{}\n", item.entry.chinese));
+            }
+        }
+        if self.applied.len() % 2 == 1 {
+            out.push('\n');
+        }
+        out.push_str(result_tag);
+        out.push('\n');
+        out
+    }
+
     pub fn to_snapshot(&mut self) -> BoardSnapshot {
         let mut board: Vec<Vec<Option<PieceDto>>> = Vec::with_capacity(10);
         for r in 0..10 {

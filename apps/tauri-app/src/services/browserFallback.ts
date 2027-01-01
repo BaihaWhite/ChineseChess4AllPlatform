@@ -1,21 +1,26 @@
 /**
- * Lightweight standalone browser fallback rules & heuristic engine.
- * Only used when previewing `npm run dev` outside the Tauri v2 native runtime.
- * Inside Tauri Desktop/Android, all rules and NNUE search run directly in Rust (`xiangqi-core` + `xiangqi-nnue`).
+ * Pure-browser fallback rules session + multi-tab BroadcastChannel LAN simulator.
+ * Only used when previewing `npm run dev` in a web browser outside Tauri v2.
+ * Inside Tauri Desktop/Android, all rules run in `xiangqi-core` and real LAN networking
+ * runs in `xiangqi-net` (async UDP discovery + framed TCP).
  */
 
 import {
   BoardSnapshot,
   GameStatus,
+  LanEvent,
+  LanInvite,
+  LanMatchInfo,
+  LanPeer,
+  LanStateSnapshot,
   MoveDto,
   MoveHistoryEntry,
   PIECE_GLYPHS,
   PieceDto,
   PieceType,
-  SearchInfo,
-  SearchRequest,
   Side,
-  Wdl,
+  SidePreference,
+  TimeControl,
 } from '../types/protocol';
 
 export const INITIAL_FEN =
@@ -23,15 +28,6 @@ export const INITIAL_FEN =
 
 const RED_FILES = ['九', '八', '七', '六', '五', '四', '三', '二', '一'];
 const RED_STEPS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-const PIECE_VAL: Record<PieceType, number> = {
-  king: 10000,
-  chariot: 600,
-  cannon: 285,
-  horse: 270,
-  elephant: 120,
-  advisor: 120,
-  pawn: 65,
-};
 
 function opp(side: Side): Side {
   return side === 'red' ? 'black' : 'red';
@@ -54,9 +50,7 @@ export function parseFenBoard(fen: string): {
 } {
   const parts = fen.trim().split(/\s+/);
   const rows = parts[0].split('/');
-  if (rows.length !== 10) {
-    throw new Error('FEN 格式无效：应包含 10 行');
-  }
+  if (rows.length !== 10) throw new Error('FEN 格式无效：应包含 10 行');
   const board: (PieceDto | null)[][] = [];
   for (let r = 0; r < 10; r++) {
     const row: (PieceDto | null)[] = [];
@@ -111,9 +105,8 @@ export function boardToFen(
     let s = '';
     let empty = 0;
     for (const cell of row) {
-      if (!cell) {
-        empty++;
-      } else {
+      if (!cell) empty++;
+      else {
         if (empty > 0) {
           s += empty;
           empty = 0;
@@ -286,44 +279,14 @@ function formatChineseMove(board: (PieceDto | null)[][], mv: MoveDto): string {
   return `${glyph}${fileStr(mv.fromCol)}${act}${dst}`;
 }
 
-function evalBoardRed(board: (PieceDto | null)[][]): number {
-  let score = 0;
-  for (let r = 0; r < 10; r++) {
-    for (let c = 0; c < 9; c++) {
-      const p = board[r][c];
-      if (!p) continue;
-      let val = PIECE_VAL[p.pieceType];
-      if (p.pieceType === 'pawn') {
-        const crossed = p.side === 'red' ? r <= 4 : r >= 5;
-        if (crossed) val += 55;
-      }
-      if (p.pieceType === 'horse' || p.pieceType === 'cannon') {
-        val += (4 - Math.abs(c - 4)) * 4;
-      }
-      score += p.side === 'red' ? val : -val;
-    }
-  }
-  return score;
-}
-
-function cpToWdlRed(redCp: number): Wdl {
-  const winProb = 1 / (1 + Math.exp(-redCp / 260));
-  const dec = Math.tanh(Math.abs(redCp) / 420);
-  const draw = Math.max(0.02, Math.min(0.45, 0.36 * (1 - dec)));
-  const rem = 1 - draw;
-  return {
-    redWin: rem * winProb,
-    draw,
-    blackWin: rem * (1 - winProb),
-  };
-}
-
 export class BrowserFallbackSession {
   private board: (PieceDto | null)[][] = [];
+  private initialFen = INITIAL_FEN;
   private turn: Side = 'red';
   private halfmove = 0;
   private fullmove = 1;
   private history: MoveHistoryEntry[] = [];
+  private manualStatus: GameStatus | null = null;
   private undoStack: {
     mv: MoveDto;
     captured: PieceDto | null;
@@ -335,29 +298,25 @@ export class BrowserFallbackSession {
     this.reset();
   }
 
-  reset() {
-    this.loadFen(INITIAL_FEN);
+  reset(): BoardSnapshot {
+    return this.loadFen(INITIAL_FEN);
   }
 
   loadFen(fen: string): BoardSnapshot {
     const parsed = parseFenBoard(fen);
+    this.initialFen = fen.trim();
     this.board = parsed.board;
     this.turn = parsed.turn;
     this.halfmove = parsed.halfmove;
     this.fullmove = parsed.fullmove;
     this.history = [];
     this.undoStack = [];
+    this.manualStatus = null;
     return this.snapshot();
   }
 
-  playMove(
-    fromRow: number,
-    fromCol: number,
-    toRow: number,
-    toCol: number,
-    wdl: Wdl | null = null,
-    scoreCp: number | null = null
-  ): BoardSnapshot {
+  playMove(fromRow: number, fromCol: number, toRow: number, toCol: number): BoardSnapshot {
+    if (this.manualStatus) throw new Error('对局已结束');
     const legal = generateLegalMoves(this.board, this.turn);
     const mv = legal.find(
       (m) => m.fromRow === fromRow && m.fromCol === fromCol && m.toRow === toRow && m.toCol === toCol
@@ -386,13 +345,14 @@ export class BrowserFallbackSession {
       chinese,
       captured,
       fenAfter,
-      wdl,
-      scoreCp,
+      wdl: null,
+      scoreCp: null,
     });
     return this.snapshot();
   }
 
   undo(plies: number): BoardSnapshot {
+    this.manualStatus = null;
     for (let i = 0; i < plies; i++) {
       const last = this.undoStack.pop();
       if (!last) break;
@@ -407,18 +367,69 @@ export class BrowserFallbackSession {
     return this.snapshot();
   }
 
+  resign(side: Side, reason?: string): BoardSnapshot {
+    const r = reason || (side === 'red' ? '红方认输' : '黑方认输');
+    this.manualStatus = side === 'red' ? { type: 'blackWin', reason: r } : { type: 'redWin', reason: r };
+    return this.snapshot();
+  }
+
+  agreeDraw(reason?: string): BoardSnapshot {
+    this.manualStatus = { type: 'draw', reason: reason || '双方协议和棋' };
+    return this.snapshot();
+  }
+
+  timeoutLoss(side: Side): BoardSnapshot {
+    this.manualStatus =
+      side === 'red'
+        ? { type: 'blackWin', reason: '红方超时判负' }
+        : { type: 'redWin', reason: '黑方超时判负' };
+    return this.snapshot();
+  }
+
+  exportPgn(redName: string, blackName: string, event: string): string {
+    const snap = this.snapshot();
+    const res =
+      snap.status.type === 'redWin'
+        ? '1-0'
+        : snap.status.type === 'blackWin'
+        ? '0-1'
+        : snap.status.type === 'draw'
+        ? '1/2-1/2'
+        : '*';
+    const lines = [
+      '[Game "Chinese Chess"]',
+      `[Event "${event}"]`,
+      `[Red "${redName}"]`,
+      `[Black "${blackName}"]`,
+    ];
+    if (this.initialFen !== INITIAL_FEN) lines.push(`[FEN "${this.initialFen}"]`);
+    lines.push(`[Result "${res}"]`, '');
+    let movesLine = '';
+    this.history.forEach((h, idx) => {
+      if (idx % 2 === 0) movesLine += `${idx / 2 + 1}. ${h.chinese} `;
+      else {
+        movesLine += `${h.chinese}\n`;
+      }
+    });
+    if (movesLine.trim()) lines.push(movesLine.trim());
+    lines.push(res);
+    return lines.join('\n');
+  }
+
   snapshot(): BoardSnapshot {
     const legalMoves = generateLegalMoves(this.board, this.turn);
     const inCheck = isInCheck(this.board, this.turn);
-    let status: GameStatus = { type: 'ongoing' };
-    if (legalMoves.length === 0) {
-      const reason = inCheck ? '绝杀' : '困毙';
-      status =
-        this.turn === 'red'
-          ? { type: 'blackWin', reason: `红方${reason}` }
-          : { type: 'redWin', reason: `黑方${reason}` };
-    } else if (this.halfmove >= 120) {
-      status = { type: 'draw', reason: '六十回合自然限着作和' };
+    let status: GameStatus = this.manualStatus ?? { type: 'ongoing' };
+    if (status.type === 'ongoing') {
+      if (legalMoves.length === 0) {
+        const reason = inCheck ? '绝杀' : '困毙';
+        status =
+          this.turn === 'red'
+            ? { type: 'blackWin', reason: `红方${reason}` }
+            : { type: 'redWin', reason: `黑方${reason}` };
+      } else if (this.halfmove >= 120) {
+        status = { type: 'draw', reason: '六十回合自然限着作和' };
+      }
     }
 
     return {
@@ -435,112 +446,309 @@ export class BrowserFallbackSession {
       canUndo: this.undoStack.length > 0,
     };
   }
+}
 
-  async search(
-    req: SearchRequest,
-    onInfo: (info: SearchInfo) => void
-  ): Promise<SearchInfo> {
-    const t0 = performance.now();
-    const legal = generateLegalMoves(this.board, this.turn);
-    if (legal.length === 0) {
-      const empty: SearchInfo = {
-        depth: 0,
-        seldepth: 0,
-        nodes: 0,
-        nps: 0,
-        timeMs: 0,
-        scoreCp: null,
-        mateIn: this.turn === 'red' ? -1 : 1,
-        wdl: cpToWdlRed(this.turn === 'red' ? -2000 : 2000),
-        bestMove: null,
-        pv: [],
-        pvChinese: [],
-        multipvLines: [],
-        egtbHit: false,
-        engineKind: 'localNnue',
-        modelName: 'Browser Preview (JS)',
-        isFinal: true,
-      };
-      onInfo(empty);
-      return empty;
+/**
+ * Multi-tab LAN simulator over `BroadcastChannel` for pure-browser testing without Tauri.
+ * Open two browser tabs at the same URL and they can discover each other and play live!
+ */
+export class BrowserBroadcastLan {
+  private peerId = `tab_${Math.random().toString(36).slice(2, 10)}`;
+  private tcpPort = 20000 + Math.floor(Math.random() * 9000);
+  private nickname = '棋友';
+  private running = false;
+  private channel: BroadcastChannel | null = null;
+  private beaconTimer: number | null = null;
+  private peers = new Map<string, LanPeer>();
+  private activeMatch: LanMatchInfo | null = null;
+  private opponentPeerId: string | null = null;
+  private pendingOutgoingTo: string | null = null;
+  private pendingIncoming: LanInvite | null = null;
+  private listeners = new Set<(ev: LanEvent) => void>();
+
+  subscribe(fn: (ev: LanEvent) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(ev: LanEvent) {
+    this.listeners.forEach((fn) => fn(ev));
+  }
+
+  private post(payload: Record<string, unknown>) {
+    this.channel?.postMessage({ ...payload, senderId: this.peerId });
+  }
+
+  start(nickname: string): LanStateSnapshot {
+    this.nickname = nickname.trim() || '棋友';
+    if (!this.running && typeof BroadcastChannel !== 'undefined') {
+      this.running = true;
+      this.channel = new BroadcastChannel('xiangqi-lan-preview-v2');
+      this.channel.onmessage = (ev) => this.handleMessage(ev.data);
+      this.sendBeacon();
+      this.beaconTimer = window.setInterval(() => {
+        this.prunePeers();
+        this.sendBeacon();
+      }, 2000);
     }
+    return this.state();
+  }
 
-    // 2-ply tactical evaluation for smooth standalone browser previews
-    let bestMove = legal[0];
-    let bestScore = this.turn === 'red' ? -1e9 : 1e9;
-    let nodes = 0;
-
-    for (const mv of legal) {
-      const mover = this.board[mv.fromRow][mv.fromCol]!;
-      const cap = this.board[mv.toRow][mv.toCol];
-      this.board[mv.toRow][mv.toCol] = mover;
-      this.board[mv.fromRow][mv.fromCol] = null;
-      nodes++;
-
-      const replies = generateLegalMoves(this.board, opp(this.turn));
-      let replyScore: number;
-      if (replies.length === 0) {
-        replyScore = this.turn === 'red' ? 9000 : -9000;
-      } else {
-        replyScore = this.turn === 'red' ? 1e9 : -1e9;
-        for (const r of replies) {
-          const rm = this.board[r.fromRow][r.fromCol]!;
-          const rc = this.board[r.toRow][r.toCol];
-          this.board[r.toRow][r.toCol] = rm;
-          this.board[r.fromRow][r.fromCol] = null;
-          nodes++;
-          const ev = evalBoardRed(this.board) + (Math.random() - 0.5) * 8;
-          this.board[r.fromRow][r.fromCol] = rm;
-          this.board[r.toRow][r.toCol] = rc;
-          if (this.turn === 'red' ? ev < replyScore : ev > replyScore) {
-            replyScore = ev;
-          }
-        }
-      }
-
-      this.board[mv.fromRow][mv.fromCol] = mover;
-      this.board[mv.toRow][mv.toCol] = cap;
-
-      if (this.turn === 'red' ? replyScore > bestScore : replyScore < bestScore) {
-        bestScore = replyScore;
-        bestMove = mv;
-      }
+  stop() {
+    this.leaveMatch();
+    this.running = false;
+    if (this.beaconTimer !== null) {
+      window.clearInterval(this.beaconTimer);
+      this.beaconTimer = null;
     }
+    this.channel?.close();
+    this.channel = null;
+    this.peers.clear();
+  }
 
-    await new Promise((r) => window.setTimeout(r, Math.min(260, req.timeMs)));
-    const elapsed = Math.max(1, Math.round(performance.now() - t0));
-    const cp = Math.round(bestScore);
-    const wdl = cpToWdlRed(cp);
-    const chinese = formatChineseMove(this.board, bestMove);
-
-    const info: SearchInfo = {
-      depth: 2,
-      seldepth: 3,
-      nodes,
-      nps: Math.round((nodes * 1000) / elapsed),
-      timeMs: elapsed,
-      scoreCp: cp,
-      mateIn: null,
-      wdl,
-      bestMove,
-      pv: [bestMove.iccs],
-      pvChinese: [chinese],
-      multipvLines: [
-        {
-          multipv: 1,
-          scoreCp: cp,
-          mateIn: null,
-          wdl,
-          pv: [bestMove.iccs],
-          pvChinese: [chinese],
-        },
-      ],
-      egtbHit: false,
-      engineKind: 'localNnue',
-      modelName: 'Browser Preview (JS)',
-      isFinal: true,
+  state(): LanStateSnapshot {
+    return {
+      running: this.running,
+      peerId: this.peerId,
+      nickname: this.nickname,
+      localIp: '127.0.0.1 (浏览器多标签预览)',
+      tcpPort: this.tcpPort,
+      peers: Array.from(this.peers.values()),
+      activeMatch: this.activeMatch,
+      pendingOutgoingTo: this.pendingOutgoingTo,
+      pendingIncoming: this.pendingIncoming,
     };
-    onInfo(info);
-    return info;
+  }
+
+  refresh() {
+    if (this.running) this.sendBeacon();
+  }
+
+  sendInvite(ip: string, port: number, inviterSide: SidePreference, timeControl: TimeControl) {
+    const targetPeer = Array.from(this.peers.values()).find((p) => p.tcpPort === port);
+    const targetId = targetPeer?.peerId ?? `port_${port}`;
+    this.pendingOutgoingTo = targetPeer ? targetPeer.name : `${ip}:${port}`;
+    this.post({
+      kind: 'invite',
+      targetId,
+      targetPort: port,
+      invite: {
+        inviteId: `inv_${Date.now()}`,
+        fromPeerId: this.peerId,
+        fromName: this.nickname,
+        fromIp: '127.0.0.1',
+        fromPort: this.tcpPort,
+        inviterSide,
+        timeControl,
+      } satisfies LanInvite,
+    });
+  }
+
+  cancelInvite() {
+    this.pendingOutgoingTo = null;
+  }
+
+  respondInvite(accept: boolean): LanMatchInfo | null {
+    const inv = this.pendingIncoming;
+    this.pendingIncoming = null;
+    if (!inv) return null;
+
+    const inviterSide: Side =
+      inv.inviterSide === 'random' ? (Math.random() < 0.5 ? 'red' : 'black') : inv.inviterSide;
+
+    if (!accept) {
+      this.post({
+        kind: 'inviteResponse',
+        targetId: inv.fromPeerId,
+        accepted: false,
+        responderName: this.nickname,
+        reason: '对方拒绝了邀请',
+      });
+      return null;
+    }
+
+    const matchId = `m_${Date.now()}`;
+    const mySide: Side = opp(inviterSide);
+    this.opponentPeerId = inv.fromPeerId;
+    this.activeMatch = {
+      matchId,
+      opponentName: inv.fromName,
+      opponentIp: inv.fromIp,
+      mySide,
+      timeControl: inv.timeControl,
+    };
+    this.post({
+      kind: 'inviteResponse',
+      targetId: inv.fromPeerId,
+      accepted: true,
+      matchId,
+      responderName: this.nickname,
+      assignedInviterSide: inviterSide,
+      timeControl: inv.timeControl,
+    });
+    this.emit({ event: 'matchStarted', matchInfo: this.activeMatch });
+    return this.activeMatch;
+  }
+
+  sendMove(fromRow: number, fromCol: number, toRow: number, toCol: number, ply: number, remainingMs: number | null) {
+    if (!this.opponentPeerId) return;
+    this.post({ kind: 'move', targetId: this.opponentPeerId, fromRow, fromCol, toRow, toCol, ply, remainingMs });
+  }
+
+  requestUndo() {
+    if (this.opponentPeerId) this.post({ kind: 'undoRequest', targetId: this.opponentPeerId, byName: this.nickname });
+  }
+  respondUndo(accepted: boolean) {
+    if (this.opponentPeerId) this.post({ kind: 'undoResponse', targetId: this.opponentPeerId, accepted });
+  }
+  offerDraw() {
+    if (this.opponentPeerId) this.post({ kind: 'drawOffer', targetId: this.opponentPeerId, byName: this.nickname });
+  }
+  respondDraw(accepted: boolean) {
+    if (this.opponentPeerId) this.post({ kind: 'drawResponse', targetId: this.opponentPeerId, accepted });
+  }
+  resign() {
+    if (this.opponentPeerId) this.post({ kind: 'resign', targetId: this.opponentPeerId, byName: this.nickname });
+  }
+  requestRematch() {
+    if (this.opponentPeerId) this.post({ kind: 'rematchRequest', targetId: this.opponentPeerId, byName: this.nickname });
+  }
+  respondRematch(accepted: boolean): Side | null {
+    if (!this.opponentPeerId || !this.activeMatch) return null;
+    const newMySide = accepted ? opp(this.activeMatch.mySide) : null;
+    if (newMySide) this.activeMatch = { ...this.activeMatch, mySide: newMySide };
+    this.post({
+      kind: 'rematchResponse',
+      targetId: this.opponentPeerId,
+      accepted,
+      newRequestorSide: newMySide ? opp(newMySide) : null,
+    });
+    return newMySide;
+  }
+  sendChat(text: string) {
+    if (this.opponentPeerId) {
+      this.post({ kind: 'chat', targetId: this.opponentPeerId, fromName: this.nickname, text, timestampMs: Date.now() });
+    }
+  }
+  leaveMatch() {
+    if (this.opponentPeerId) {
+      this.post({ kind: 'leave', targetId: this.opponentPeerId, byName: this.nickname });
+    }
+    this.opponentPeerId = null;
+    this.activeMatch = null;
+  }
+
+  private sendBeacon() {
+    this.post({
+      kind: 'beacon',
+      peer: {
+        peerId: this.peerId,
+        name: this.nickname,
+        ip: '127.0.0.1',
+        tcpPort: this.tcpPort,
+        lastSeenMs: Date.now(),
+        inMatch: this.activeMatch !== null,
+      } satisfies LanPeer,
+    });
+  }
+
+  private prunePeers() {
+    const cutoff = Date.now() - 8000;
+    let changed = false;
+    for (const [id, p] of this.peers) {
+      if (p.lastSeenMs < cutoff) {
+        this.peers.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.emit({ event: 'peersUpdated', peers: Array.from(this.peers.values()) });
+  }
+
+  private handleMessage(msg: Record<string, unknown>) {
+    if (!msg || msg.senderId === this.peerId) return;
+    if (msg.kind === 'beacon') {
+      const peer = msg.peer as LanPeer;
+      this.peers.set(peer.peerId, { ...peer, lastSeenMs: Date.now() });
+      this.emit({ event: 'peersUpdated', peers: Array.from(this.peers.values()) });
+      return;
+    }
+
+    const matchesMe = msg.targetId === this.peerId || msg.targetPort === this.tcpPort;
+    if (!matchesMe) return;
+
+    if (msg.kind === 'invite') {
+      const invite = msg.invite as LanInvite;
+      if (this.activeMatch || this.pendingIncoming) {
+        this.post({
+          kind: 'inviteResponse',
+          targetId: invite.fromPeerId,
+          accepted: false,
+          responderName: this.nickname,
+          reason: '对方正在对局中',
+        });
+        return;
+      }
+      this.pendingIncoming = invite;
+      this.emit({ event: 'inviteReceived', invite });
+    } else if (msg.kind === 'inviteResponse') {
+      this.pendingOutgoingTo = null;
+      if (msg.accepted) {
+        this.opponentPeerId = String(msg.senderId);
+        this.activeMatch = {
+          matchId: String(msg.matchId),
+          opponentName: String(msg.responderName),
+          opponentIp: '127.0.0.1',
+          mySide: msg.assignedInviterSide as Side,
+          timeControl: msg.timeControl as TimeControl,
+        };
+        this.emit({ event: 'matchStarted', matchInfo: this.activeMatch });
+      } else {
+        this.emit({
+          event: 'inviteRejected',
+          byName: String(msg.responderName),
+          reason: String(msg.reason || '对方拒绝了邀请'),
+        });
+      }
+    } else if (msg.kind === 'move') {
+      this.emit({
+        event: 'opponentMove',
+        fromRow: Number(msg.fromRow),
+        fromCol: Number(msg.fromCol),
+        toRow: Number(msg.toRow),
+        toCol: Number(msg.toCol),
+        ply: Number(msg.ply),
+        remainingMs: msg.remainingMs === null ? null : Number(msg.remainingMs),
+      });
+    } else if (msg.kind === 'undoRequest') {
+      this.emit({ event: 'undoRequested', byName: String(msg.byName) });
+    } else if (msg.kind === 'undoResponse') {
+      this.emit({ event: 'undoResolved', accepted: Boolean(msg.accepted) });
+    } else if (msg.kind === 'drawOffer') {
+      this.emit({ event: 'drawOffered', byName: String(msg.byName) });
+    } else if (msg.kind === 'drawResponse') {
+      this.emit({ event: 'drawResolved', accepted: Boolean(msg.accepted) });
+    } else if (msg.kind === 'resign') {
+      this.emit({ event: 'opponentResigned', byName: String(msg.byName) });
+    } else if (msg.kind === 'rematchRequest') {
+      this.emit({ event: 'rematchRequested', byName: String(msg.byName) });
+    } else if (msg.kind === 'rematchResponse') {
+      const accepted = Boolean(msg.accepted);
+      const newSide = (msg.newRequestorSide as Side | null) ?? null;
+      if (accepted && newSide && this.activeMatch) {
+        this.activeMatch = { ...this.activeMatch, mySide: newSide };
+      }
+      this.emit({ event: 'rematchResolved', accepted, newMySide: newSide });
+    } else if (msg.kind === 'chat') {
+      this.emit({
+        event: 'chatReceived',
+        fromName: String(msg.fromName),
+        text: String(msg.text),
+        timestampMs: Number(msg.timestampMs),
+      });
+    } else if (msg.kind === 'leave') {
+      this.opponentPeerId = null;
+      this.activeMatch = null;
+      this.emit({ event: 'peerDisconnected', reason: `${String(msg.byName)} 离开了房间` });
+    }
   }
 }
